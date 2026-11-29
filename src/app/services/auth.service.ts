@@ -16,6 +16,7 @@ export class AuthService {
   private authStateRevision = 0;
   private publishedToken: string | null = null;
   private rememberedSession = false;
+  public reauthenticationRequired = false;
   private loggedInSubject = new BehaviorSubject<boolean>(false);
 
   public readonly loginState$ = this.loggedInSubject.asObservable();
@@ -37,10 +38,15 @@ export class AuthService {
     try { token = await this.identity.ensureSession(); } catch { /* Keep local data and retry. */ }
     if (revision !== this.authStateRevision) return;
     let remembered = false;
+    let reauthenticationRequired = false;
     try {
       const meta = JSON.parse(await this.secureStorageService.getItem('ssIdentitySession') || '{}');
       const owner = JSON.parse(await this.secureStorageService.getItem('ssUser') || 'null');
       const storedAccess = await this.secureStorageService.getItem('ssToken');
+      const protectedAccount = await this.secureStorageService.getItem('ssAuthVersion') === '2' && !!owner;
+      const renewable = typeof meta.refreshToken === 'string' && /^[a-f0-9]{32}\.[A-Za-z0-9_-]{43}$/.test(meta.refreshToken)
+        && Date.parse(meta.refreshExpiresAt) > Date.now();
+      reauthenticationRequired = protectedAccount && !token && (!!meta.refreshRejected || !renewable);
       remembered = await this.secureStorageService.getItem('ssAuthVersion') === '2' && !meta.refreshRejected
         && typeof storedAccess === 'string' && meta.tokenId === storedAccess.split('|')[0]
         && String(owner?.id) === meta.accountId && typeof meta.email === 'string'
@@ -49,6 +55,7 @@ export class AuthService {
         && Date.parse(meta.refreshExpiresAt) > Date.now();
     } catch { /* No remembered account from malformed metadata. */ }
     if (revision !== this.authStateRevision) return;
+    this.reauthenticationRequired = reauthenticationRequired;
     const changed = this.rememberedSession !== remembered; this.rememberedSession = remembered;
     if (changed || this.publishedToken !== token || this.loggedInSubject.value !== !!token) {
       this.publishedToken = token; this.loggedInSubject.next(!!token);
@@ -61,6 +68,7 @@ export class AuthService {
   }
 
   clearAuthenticationState(): void {
+    this.reauthenticationRequired = false;
     this.authStateRevision++; if (this.expiryTimer) clearTimeout(this.expiryTimer);
     this.rememberedSession = false;
     this.publishedToken = null;

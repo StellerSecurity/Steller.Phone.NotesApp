@@ -133,6 +133,8 @@ export async function createRuntime(onChange: (snapshot: any) => void, platform:
   const dirtyViews = new Set<string>();
   const acknowledgedVersions = new Map<string, number>();
   let editingId: string | null = null;
+  let reauthenticationRequired = false;
+  let signingOut = false;
 
   const readArray = (raw: string): any[] => {
     const parsed = JSON.parse(raw || '[]');
@@ -167,6 +169,8 @@ export async function createRuntime(onChange: (snapshot: any) => void, platform:
     folders: folderRecords.filter(folder => !folder.deleted && folder.name.trim()).map(folder => folder.name),
     user: auth.isLoggedIn && user ? { email: user.email, authVersion: user.auth_version } : null,
     loggedIn: auth.isLoggedIn, syncing,
+    reauthenticationRequired: !!user && (reauthenticationRequired || auth.reauthenticationRequired),
+    accountEmail: user?.email || null,
     failure: failure || (auth.isLoggedIn && (!navigator.onLine || !auth.hasActiveSession || state.hasPendingMutations()) ? 'syncPending' : ''), conflicts: [...conflicts],
     appLocked: state.appHasPasswordChallenge() && !state.getNotesAppPassword(),
     appLockEnabled: state.appHasPasswordChallenge(),
@@ -238,12 +242,12 @@ export async function createRuntime(onChange: (snapshot: any) => void, platform:
     return activeSync;
   }
   async function performSync(): Promise<void> {
-    if (exportingLocalNotes || signingIn || syncing || (!auth.isLoggedIn && !user) || !navigator.onLine || disposed
+    if (exportingLocalNotes || signingIn || signingOut || syncing || (!auth.isLoggedIn && !user) || !navigator.onLine || disposed
       || (state.appHasPasswordChallenge() && !state.getNotesAppPassword())) return;
     syncing = true; failure = ''; emit();
     try {
       await auth.initializeAuthState();
-      if (!auth.hasActiveSession) { failure = 'syncPending'; return; }
+      if (!auth.hasActiveSession) { failure = auth.reauthenticationRequired ? 'reauthenticationRequired' : 'syncPending'; return; }
       await serial;
       const token = await secure.getItem('ssToken'), generation = outbox.generation;
       const currentSession = async () => auth.isLoggedIn && token === await secure.getItem('ssToken') && generation === outbox.generation;
@@ -340,7 +344,11 @@ export async function createRuntime(onChange: (snapshot: any) => void, platform:
       const remaining = await outbox.getAll();
       conflicts = [...new Set(remaining.filter(op => op.conflict).reduce<string[]>((ids, op) => ids.concat((op.payload.notes || []).map(note => note.id)), []))];
       if (remaining.length) failure = conflicts.length ? 'syncConflict' : 'syncPending';
-    } catch (error) { failure = 'syncFailed'; throw error; }
+    } catch (error: any) {
+      if (error?.status === 401) reauthenticationRequired = true;
+      failure = reauthenticationRequired ? 'reauthenticationRequired' : 'syncFailed';
+      throw error;
+    }
     finally { syncing = false; emit(); }
   }
   await auth.initializeAuthState();
@@ -456,6 +464,7 @@ export async function createRuntime(onChange: (snapshot: any) => void, platform:
       await auth.initializeAuthState();
       await persist();
       if (transitioning) { await profiles.commit(); transitioning = false; }
+      reauthenticationRequired = false;
       const guest = !previousOwner && !selectedProfile.selected ? records.filter(note => !note.deleted) : [];
       if (guest.length || (!previousOwner && !selectedProfile.selected && folderRecords.length)) await api.upload(0, uploadNotes(guest), undefined, folderRecords, true);
       // Sign-in releases its guard before starting the initial download.
@@ -651,19 +660,28 @@ export async function createRuntime(onChange: (snapshot: any) => void, platform:
       capabilities.biometric = result.available || result.enabled;
       return result;
     },
-    async signIn(email: string, password: string) {
-      if (signingIn) throw new Error('loginPending');
+    async signIn(email: string, password: string, expectedAccountId?: string) {
+      if (signingIn || signingOut) throw new Error('loginPending');
       signingIn = true;
       try {
         await activeSync?.catch(() => undefined);
         await serial;
-        return await acceptSession(await auth.signIn(email, password, true), password);
+        const result = await auth.signIn(email, password, true);
+        if (expectedAccountId && String(result.response?.user?.id) !== expectedAccountId) {
+          result.identity?.rootKey.fill(0);
+          throw new Error('identityVerificationFailed');
+        }
+        return await acceptSession(result, password);
       } finally {
         signingIn = false;
         // Start fetching now, without the edit-debounce timer. Do not keep
         // the login screen waiting on a slow/offline download.
         if (auth.isLoggedIn) void sync().catch(() => undefined);
       }
+    },
+    async reauthenticate(email: string, password: string) {
+      if (!user || user.email.trim().toLowerCase() !== email.trim().toLowerCase()) throw new Error('identityAccountSwitchRequiresLogout');
+      return runtime.signIn(email, password, String(user.id));
     },
     async register(email: string, password: string) { if (password.length < 6) throw new Error('passwordTooShort'); return acceptSession(await auth.createProtectedAccount(email, password), password, true); },
     async recover(email: string, code: string, password: string) {
@@ -702,6 +720,7 @@ export async function createRuntime(onChange: (snapshot: any) => void, platform:
       return restoredIds;
     },
     async save(viewNotes: any[], viewFolders: string[], deletedIds: string[] = [], deletedFolderNames: string[] = [], changedIds?: string[]) {
+      if (signingOut) throw new Error('logoutPending');
       return exclusive(async () => {
         if (snapshot().appLocked) throw new Error('notesLocked');
         viewFolders = viewFolders.filter(name => name.trim());
@@ -774,18 +793,34 @@ export async function createRuntime(onChange: (snapshot: any) => void, platform:
     },
     lockNote(id: string) { notePasswords.delete(String(id)); },
     async logout() {
-      clearBackupPreview();
-      await serial;
-      await sync();
-      if ((await outbox.getAll()).length || state.hasPendingMutations()) throw new Error('syncPending');
-      await saveAccountProfile(user);
-      await auth.revokeCurrentIdentity();
-      auth.clearAuthenticationState();
-      for (const key of ['ssToken','ssUser','ssEakB64','ssEakB64_Encrypted']) await secure.removeItem(key);
-      await identity.clearSession();
-      keys.clearRuntimeKeys(); notePasswords.clear(); user = null;
-      records = []; folderRecords = [];
-      await outbox.clear(); pendingDeletes.clear(); await disk.remove('notes.design.pending-deletes.v1'); await disk.remove('notes.design.folders-pending.v1'); await persist(); emit();
+      if (signingIn || signingOut) throw new Error('loginPending');
+      signingOut = true;
+      let transitioning = false;
+      try {
+        clearBackupPreview();
+        await activeSync?.catch(() => undefined);
+        await exclusive(async () => {
+          if (snapshot().appLocked) throw new Error('notesLocked');
+          if (!user) throw new Error('loginFailed');
+          // Save the complete account profile before removing active access.
+          // Unsent work stays here even when sync or remote revocation is down.
+          await persist();
+          await profiles.begin(user.id, await accountProfile()); transitioning = true;
+          await background.clearQueueForAccountSwitch();
+          await auth.revokeCurrentIdentity();
+          auth.clearAuthenticationState();
+          for (const key of ['ssToken','ssUser','ssEakB64','ssEakB64_Encrypted']) await secure.removeItem(key);
+          await identity.clearSession();
+          keys.clearRuntimeKeys(); notePasswords.clear(); user = null;
+          for (const id of new Set([...records.map(note => note.id), ...pendingDeletes])) state.clearPendingMutation(id);
+          records = []; folderRecords = []; reauthenticationRequired = false;
+          await outbox.clear(); pendingDeletes.clear(); await disk.remove('notes.design.pending-deletes.v1'); await disk.remove('notes.design.folders-pending.v1'); await persist();
+          await profiles.commit(); transitioning = false; emit();
+        });
+      } catch (error) {
+        if (transitioning) { runtime.dispose(); await profiles.recover(); throw new Error('localAccountReloadRequired'); }
+        throw error;
+      } finally { signingOut = false; }
     },
     async resetLocalApp() {
       if (Capacitor.getPlatform() === 'android') {
