@@ -968,12 +968,98 @@ describe('Original design with existing Notes services', () => {
     expect(profile?.notes[0].title).toBe('Private title');
     expect(profile?.notes[0].text).toBe('<p>Private content</p>');
   });
-  it('blocks logout while changes are still queued offline', async () => {
-    spyOnProperty(navigator, 'onLine', 'get').and.returnValue(false);
+  it('logs out offline, preserves unsent notes and folders, and resumes them after the same account signs in', async () => {
+    const online = spyOnProperty(navigator, 'onLine', 'get').and.returnValue(false);
+    const revoke = spyOn(IdentityAuthService.prototype, 'logout').and.rejectWith(new Error('network unavailable'));
+    signedIn(); await start(); await runtime.save([note('Unsent', '<p>First</p><p><br></p><p>Last</p>')], ['Personal']);
+    await runtime.logout();
+    expect(revoke).toHaveBeenCalledTimes(1);
+    expect(secure.has('ssToken')).toBeFalse();
+    expect(runtime.snapshot().notes).toEqual([]);
+    const profiles = new LocalAccountProfiles(disk, {getItem:async (key:string)=>secure.get(key)||null} as any);
+    const saved = await profiles.load('123');
+    expect(saved?.notes[0].title).toBe('Unsent');
+    expect(saved?.notes[0].text).toBe('<p>First</p><p><br></p><p>Last</p>');
+    expect(saved?.folders[0].name).toBe('Personal');
+    expect(saved?.outbox.length).toBeGreaterThan(0);
+    expect(remote.size).toBe(0);
+    runtime.dispose(); await start();
+    spyOn(AuthService.prototype, 'signIn').and.callFake(async()=>loginResult('123','runtime@example.invalid'));
+    await runtime.signIn('runtime@example.invalid','synthetic-password');
+    expect(runtime.snapshot().notes[0].title).toBe('Unsent');
+    online.and.returnValue(true); await runtime.sync();
+    expect(remote.has(note().id)).toBeTrue();
+    expect(runtime.snapshot().notes[0].html).toBe('<p>First</p><p><br></p><p>Last</p>');
+  });
+  it('a sync 401 cannot prevent logout or discard the account profile', async () => {
+    signedIn(); await start(); await runtime.save([note('Kept after 401')], []); await runtime.sync();
+    http.post.and.returnValue(throwError(()=>({status:401})));
+    await expectAsync(runtime.sync()).toBeRejected();
+    expect(runtime.snapshot().reauthenticationRequired).toBeTrue();
+    const requests=http.post.calls.count();
+    spyOn(IdentityAuthService.prototype,'logout').and.rejectWith(new Error('revocation unavailable'));
+    await runtime.logout();
+    expect(http.post.calls.count()).toBe(requests);
+    expect(runtime.snapshot().loggedIn).toBeFalse();
+    const saved=await new LocalAccountProfiles(disk,{getItem:async(key:string)=>secure.get(key)||null} as any).load('123');
+    expect(saved?.notes[0].title).toBe('Kept after 401');
+  });
+  it('does not remove active access if saving the account profile fails', async () => {
     signedIn(); await start(); await runtime.save([note()], []);
-    await expectAsync(runtime.logout()).toBeRejectedWithError('syncPending');
+    const revoke=spyOn(IdentityAuthService.prototype,'logout').and.resolveTo();
+    spyOn(LocalAccountProfiles.prototype,'begin').and.rejectWith(new Error('disk full'));
+    await expectAsync(runtime.logout()).toBeRejectedWithError('disk full');
     expect(secure.get('ssToken')).toBe('a'.repeat(40));
     expect(runtime.snapshot().notes.length).toBe(1);
+    expect(revoke).not.toHaveBeenCalled();
+  });
+  it('prevents edits from being queued into a guest profile while logout is in flight', async () => {
+    let release!:()=>void;
+    const revoke=spyOn(IdentityAuthService.prototype,'logout').and.returnValue(new Promise<void>(resolve=>release=resolve));
+    signedIn(); await start(); await runtime.save([note('Saved before logout')], []);
+    const work=runtime.logout(); await waitFor(()=>revoke.calls.count()===1);
+    await expectAsync(runtime.save([note('Must not enter guest profile')],[])).toBeRejectedWithError('logoutPending');
+    release(); await work;
+    const profile=await new LocalAccountProfiles(disk,{getItem:async(key:string)=>secure.get(key)||null} as any).load('123');
+    expect(profile?.notes[0].title).toBe('Saved before logout');
+    expect(runtime.snapshot().notes).toEqual([]);
+  });
+  it('recovers the original profile if local logout cleanup is interrupted', async () => {
+    signedIn(); await start(); await runtime.save([note('Crash-safe logout')], []);
+    spyOn(IdentityAuthService.prototype,'logout').and.resolveTo();
+    const original=LocalAccountProfiles.prototype.commit;
+    let first=true;
+    spyOn(LocalAccountProfiles.prototype,'commit').and.callFake(async function(this:LocalAccountProfiles) {
+      if(first){first=false;throw new Error('synthetic disk failure');}
+      return original.call(this);
+    });
+    await expectAsync(runtime.logout()).toBeRejectedWithError('localAccountReloadRequired');
+    await start();
+    expect(runtime.snapshot().notes[0].title).toBe('Crash-safe logout');
+    expect(JSON.parse(secure.get('ssUser')!).id).toBe('123');
+  });
+  it('does not replace the local account when reauthentication returns another account ID', async () => {
+    signedIn(); await start(); await runtime.save([note('Original account')], []);
+    const result=loginResult('456','runtime@example.invalid');
+    spyOn(AuthService.prototype,'signIn').and.resolveTo(result);
+    await expectAsync(runtime.reauthenticate('runtime@example.invalid','synthetic-password')).toBeRejectedWithError('identityVerificationFailed');
+    expect(runtime.snapshot().notes[0].title).toBe('Original account');
+    expect(JSON.parse(secure.get('ssUser')!).id).toBe('123');
+    expect(result.identity.rootKey.every(byte=>byte===0)).toBeTrue();
+  });
+  it('offers same-account reauthentication for an expired session from before renewal support', async () => {
+    signedIn(); secure.set('ssAuthVersion','2');
+    secure.set('ssToken','10|'+ 'a'.repeat(40));
+    secure.set('ssIdentitySession',JSON.stringify({accountId:'123',email:'runtime@example.invalid',tokenId:'10',expiresAt:'2000-01-01T00:00:00Z',keyEnvelope:'synthetic'}));
+    await start(); await runtime.save([note('Waiting for renewed login')], []);
+    expect(runtime.snapshot().reauthenticationRequired).toBeTrue();
+    const login=spyOn(AuthService.prototype,'signIn').and.callFake(async()=>loginResult('123','runtime@example.invalid'));
+    await expectAsync(runtime.reauthenticate('other@example.invalid','synthetic-password')).toBeRejectedWithError('identityAccountSwitchRequiresLogout');
+    expect(login).not.toHaveBeenCalled();
+    await runtime.reauthenticate('runtime@example.invalid','synthetic-password'); await runtime.sync();
+    expect(runtime.snapshot().reauthenticationRequired).toBeFalse();
+    expect(runtime.snapshot().notes[0].title).toBe('Waiting for renewed login');
+    expect(remote.has(note().id)).toBeTrue();
   });
   it('uses WebSocket hints to fetch and decrypt remote changes through the Notes API', async () => {
     spyOnProperty(document, 'hidden', 'get').and.returnValue(false);
