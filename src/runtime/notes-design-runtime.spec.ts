@@ -77,6 +77,87 @@ describe('Original design with existing Notes services', () => {
     secure.set('ssToken', 'a'.repeat(40)); secure.set('ssEakB64', root); secure.set('ssAuthVersion', '1');
     secure.set('ssUser', JSON.stringify({ id: '123', email: 'runtime@example.invalid', auth_version: 1 }));
   }
+  function renewableSession(expiresAt: string) {
+    signedIn();
+    secure.set('ssAuthVersion', '2');
+    secure.set('ssToken', '1|' + 'a'.repeat(40));
+    secure.set('ssUser', JSON.stringify({ id: '123', email: 'runtime@example.invalid', auth_version: 2 }));
+    secure.set('ssIdentitySession', JSON.stringify({ accountId: '123', email: 'runtime@example.invalid', tokenId: '1',
+      expiresAt, refreshToken: 'a'.repeat(32) + '.' + 'b'.repeat(43), refreshExpiresAt: new Date(Date.now() + 86400000).toISOString() }));
+  }
+  for (const remaining of [-60000, 30000]) it('opens cached notes before stalled renewal; access lifetime remaining: ' + remaining, async () => {
+    const html = '<p>First line</p><p><br></p><p><br></p><p>Last line</p>';
+    await start(); await runtime.save([{ ...note('Saved on this phone', html), folder: 'Personal' }], ['Personal']);
+    runtime.dispose(); snapshots = [];
+    renewableSession(new Date(Date.now() + remaining).toISOString());
+    const blocked = new Subject<any>();
+    http.post.and.callFake((url: string, body: any) => {
+      if (url.endsWith('/refresh')) return blocked;
+      if (url.endsWith('/upload')) { for (const item of body.notes) remote.set(item.id, item); return of({ note_ack_v1: true }); }
+      if (url.endsWith('/download')) return of({ notes: [...remote.values()], folders: [] });
+      if (url.endsWith('/sync-plan')) return of({});
+      throw new Error('Unexpected request: ' + url);
+    });
+    try {
+      // The refresh never replies until AFTER the local screen and editing
+      // are available. The old startup path times out this assertion.
+      await Promise.race([start(false, { waitForStartup: false }), sleep(1000).then(() => { throw Error('Local startup waited for network'); })]);
+      await waitFor(() => http.post.calls.allArgs().some((args: any[]) => args[0].endsWith('/refresh')));
+      expect(snapshots[0].notes[0].title).toBe('Saved on this phone');
+      expect(runtime.snapshot().notes[0].html).toBe(html);
+      expect(runtime.snapshot().folders).toEqual(['Personal']);
+      const edited = { ...runtime.snapshot().notes[0], title: 'Edited while renewal stalled' };
+      await Promise.race([runtime.save([edited], ['Personal']), sleep(1000).then(() => { throw Error('Local save waited for network'); })]);
+      expect(JSON.parse(storage.get('notes'))[0].title).toBe(edited.title);
+      blocked.next({ accountId: '123', token: '2|' + 'c'.repeat(40), expiresAt: new Date(Date.now() + 900000).toISOString(),
+        refreshToken: 'c'.repeat(32) + '.' + 'd'.repeat(43), refreshExpiresAt: new Date(Date.now() + 86400000).toISOString() });
+      blocked.complete(); await runtime.sync();
+      await waitFor(() => remote.has(edited.id));
+      const keys = new CryptoKeyService(); await keys.importEAK(root);
+      expect(await keys.decryptText(unpackCipherBlob(remote.get(edited.id).title), edited.id + '#title')).toBe(edited.title);
+      expect(runtime.snapshot().notes[0].html).toBe(html);
+    } finally { blocked.error({ status: 503 }); }
+  });
+  it('unlocks cached notes locally before an expired session can renew', async () => {
+    await start(); await runtime.save([note('Locked local note')], ['Personal']);
+    await runtime.setAppLock('local-password'); await runtime.lockApp(); runtime.dispose();
+    renewableSession('2000-01-01T00:00:00Z');
+    const blocked = new Subject<any>();
+    http.post.and.callFake((url: string) => {
+      if (url.endsWith('/refresh')) return blocked;
+      throw new Error('No network data request expected: ' + url);
+    });
+    try {
+      await Promise.race([start(false, { waitForStartup: false }), sleep(1000).then(() => { throw Error('Locked startup waited for network'); })]);
+      expect(runtime.snapshot().appLocked).toBeTrue();
+      expect(runtime.snapshot().notes).toEqual([]);
+      await expectAsync(runtime.unlockApp('incorrect-password')).toBeRejectedWithError('wrongPassword');
+      expect(runtime.snapshot().appLocked).toBeTrue();
+      await Promise.race([runtime.unlockApp('local-password'), sleep(1000).then(() => { throw Error('Local unlock waited for network'); })]);
+      expect(runtime.snapshot().appLocked).toBeFalse();
+      expect(runtime.snapshot().notes[0].title).toBe('Locked local note');
+      expect(runtime.snapshot().notes[0].html).toBe('<p>Private content</p>');
+      blocked.error({ status: 503 }); await runtime.sync();
+      expect(runtime.snapshot().notes[0].title).toBe('Locked local note');
+    } finally { blocked.error({ status: 503 }); }
+  });
+  it('reopens and edits cached notes with no internet and a failed session renewal', async () => {
+    await start(); await runtime.save([{ ...note('Available offline'), folder: 'Personal' }], ['Personal']); runtime.dispose();
+    renewableSession('2000-01-01T00:00:00Z');
+    const online = spyOnProperty(navigator, 'onLine', 'get').and.returnValue(false);
+    http.post.calls.reset();
+    await start(false, { waitForStartup: false });
+    expect(http.post).not.toHaveBeenCalled();
+    expect(runtime.snapshot().notes[0].title).toBe('Available offline');
+    const edited = { ...runtime.snapshot().notes[0], html: '<p>Offline edit</p><p><br></p><p>Keep this spacing</p>' };
+    await runtime.save([edited], ['Personal']); runtime.dispose();
+    http.post.and.returnValue(throwError(() => ({ status: 503 })));
+    online.and.returnValue(true);
+    await start(false, { waitForStartup: false }); await runtime.sync();
+    expect(runtime.snapshot().notes[0].html).toBe(edited.html);
+    expect(runtime.snapshot().folders).toEqual(['Personal']);
+    expect(JSON.parse(storage.get('notes'))[0].sync_pending).toBeTrue();
+  });
   it('fetches immediately on cold start and resumes once across native and browser signals', async () => {
     signedIn();
     let appState: (state: { isActive: boolean }) => void = () => undefined;

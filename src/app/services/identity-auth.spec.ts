@@ -8,6 +8,23 @@ import { sessionToken } from '../utils/session-token';
 import { ThemeService } from './theme.service';
 
 describe('Protected mobile login', () => {
+  for (const owner of ['matching', 'different-account', 'malformed'] as const) {
+    it('restores only a bound local session without requesting renewal: ' + owner, async () => {
+      const values: Record<string, string> = { ssToken: '1|' + 'a'.repeat(40), ssAuthVersion: '2',
+        ssUser: JSON.stringify({ id: owner === 'different-account' ? '456' : '123', email: 'local@example.invalid' }),
+        ssIdentitySession: owner === 'malformed' ? '{broken' : JSON.stringify({ accountId: '123', email: 'local@example.invalid', tokenId: '1',
+          expiresAt: new Date(Date.now() + 30000).toISOString(), refreshToken: 'a'.repeat(32) + '.' + 'b'.repeat(43),
+          refreshExpiresAt: new Date(Date.now() + 86400000).toISOString() }) };
+      const identity = { ensureSession: jasmine.createSpy('ensureSession').and.callFake(() => new Promise(() => {})) };
+      const service = new AuthService({} as any, { getItem: async (key: string) => values[key] || null } as any, identity as any);
+      try {
+        await service.initializeAuthState({ refresh: false });
+        expect(identity.ensureSession).not.toHaveBeenCalled();
+        expect(service.hasActiveSession).toBe(owner === 'matching');
+        expect(service.isLoggedIn).toBe(owner === 'matching');
+      } finally { service.clearAuthenticationState(); }
+    });
+  }
   it('does not retain an explicitly generated recovery code for future logins', async () => {
     const service = new IdentityAuthService({} as any, {} as any, {} as any);
     (service as any).recoveryCode = 'STALE-SYNTHETIC-RECOVERY';
