@@ -49,6 +49,9 @@ jobs:
           failed=0
           while IFS= read -r -d '' path; do
             case "$path" in
+              AGENTS.md)
+                # Explicitly approved shared release-version instructions only.
+                ;;
               *.[mM][dD])
                 printf 'Disallowed tracked file: %q\n' "$path"
                 failed=1
@@ -57,6 +60,6 @@ jobs:
           done < "$scratch/paths"
 
           if (( failed )); then
-            echo "::error::Markdown files must remain local and untracked."
+            echo "::error::Markdown files must remain local and untracked, except root AGENTS.md."
             exit 1
           fi
