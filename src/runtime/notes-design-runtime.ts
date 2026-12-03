@@ -351,7 +351,7 @@ export async function createRuntime(onChange: (snapshot: any) => void, platform:
     }
     finally { syncing = false; emit(); }
   }
-  await auth.initializeAuthState();
+  await auth.initializeAuthState({ refresh: false });
   const wipeDays = state.getAppWipeAfterDays(), lastUnlock = state.getLastSuccessfulAppUnlockAt();
   if (state.appHasPasswordChallenge() && wipeDays > 0 && lastUnlock > 0 && Date.now() - lastUnlock >= wipeDays * 86400000) {
     if (recoveredLegacy) throw new Error('notesStorageRecoveryExpired');
@@ -888,7 +888,7 @@ export async function createRuntime(onChange: (snapshot: any) => void, platform:
       state.setNotesAppPassword(password);
       state.setDecryptedNotes(JSON.stringify(records));
       state.clearAppUnlockFailures(); state.recordSuccessfulAppUnlock();
-      await state.flushPersistence(); await auth.initializeAuthState(); emit(); void sync().catch(() => undefined);
+      await state.flushPersistence(); await auth.initializeAuthState({ refresh: false }); emit(); void sync().catch(() => undefined);
     },
     async generateRecovery(password: string) { return identity.generateRecoveryCode(password); },
     async upgradeIdentity(currentPassword: string, newPassword: string, confirm: () => Promise<string>) {

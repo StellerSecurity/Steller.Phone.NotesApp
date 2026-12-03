@@ -22,7 +22,7 @@ export class AuthService {
   public readonly loginState$ = this.loggedInSubject.asObservable();
 
   constructor(private http: HttpClient, private secureStorageService: SecureStorageService, private identity: IdentityAuthService) {
-    this.initializeAuthState();
+    void this.initializeAuthState({ refresh: false });
   }
 
   get isLoggedIn(): boolean {
@@ -31,11 +31,14 @@ export class AuthService {
 
   get hasActiveSession(): boolean { return this.loggedInSubject.value; }
 
-  async initializeAuthState() {
+  async initializeAuthState({ refresh = true }: { refresh?: boolean } = {}) {
     const revision = ++this.authStateRevision;
     if (this.expiryTimer) clearTimeout(this.expiryTimer);
     let token: string | null = null;
-    try { token = await this.identity.ensureSession(); } catch { /* Keep local data and retry. */ }
+    // Restoring the local account must never wait for the network. Renewal is
+    // performed by sync after the cached notes and app-lock state are ready.
+    try { token = refresh ? await this.identity.ensureSession() : await sessionToken(this.secureStorageService); }
+    catch { /* Keep local data and retry. */ }
     if (revision !== this.authStateRevision) return;
     let remembered = false;
     let reauthenticationRequired = false;
@@ -43,17 +46,22 @@ export class AuthService {
       const meta = JSON.parse(await this.secureStorageService.getItem('ssIdentitySession') || '{}');
       const owner = JSON.parse(await this.secureStorageService.getItem('ssUser') || 'null');
       const storedAccess = await this.secureStorageService.getItem('ssToken');
-      const protectedAccount = await this.secureStorageService.getItem('ssAuthVersion') === '2' && !!owner;
+      const protectedVersion = await this.secureStorageService.getItem('ssAuthVersion') === '2';
+      const protectedAccount = protectedVersion && !!owner;
+      const bound = typeof storedAccess === 'string' && meta.tokenId === storedAccess.split('|')[0]
+        && !!owner && String(owner.id) === meta.accountId && typeof meta.email === 'string'
+        && String(owner.email).trim().toLowerCase() === meta.email.trim().toLowerCase();
+      if (!refresh && protectedVersion && !bound) token = null;
       const renewable = typeof meta.refreshToken === 'string' && /^[a-f0-9]{32}\.[A-Za-z0-9_-]{43}$/.test(meta.refreshToken)
         && Date.parse(meta.refreshExpiresAt) > Date.now();
       reauthenticationRequired = protectedAccount && !token && (!!meta.refreshRejected || !renewable);
-      remembered = await this.secureStorageService.getItem('ssAuthVersion') === '2' && !meta.refreshRejected
-        && typeof storedAccess === 'string' && meta.tokenId === storedAccess.split('|')[0]
-        && String(owner?.id) === meta.accountId && typeof meta.email === 'string'
-        && String(owner?.email).trim().toLowerCase() === meta.email.trim().toLowerCase()
+      remembered = protectedVersion && !meta.refreshRejected && bound
         && typeof meta.refreshToken === 'string' && /^[a-f0-9]{32}\.[A-Za-z0-9_-]{43}$/.test(meta.refreshToken)
         && Date.parse(meta.refreshExpiresAt) > Date.now();
-    } catch { /* No remembered account from malformed metadata. */ }
+    } catch {
+      // A local preview is not permission to use malformed account metadata.
+      if (!refresh) token = null;
+    }
     if (revision !== this.authStateRevision) return;
     this.reauthenticationRequired = reauthenticationRequired;
     const changed = this.rememberedSession !== remembered; this.rememberedSession = remembered;
