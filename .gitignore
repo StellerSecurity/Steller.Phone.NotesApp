@@ -71,7 +71,7 @@ testem.log
 .DS_Store
 Thumbs.db
 
-# Markdown documentation stays local and must not be committed to GitHub.
+# Markdown documentation stays local except the explicitly approved root AGENTS.md.
 *.[mM][dD]
 
 /identity-runtime/node_modules
@@ -85,3 +85,6 @@ Thumbs.db
 /test-results/
 
 /release-tests.local.json
+
+# Explicitly approved shared release-version instructions.
+!/AGENTS.md
