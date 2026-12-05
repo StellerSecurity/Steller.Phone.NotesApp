@@ -4,6 +4,17 @@
 <dict>
 	<key>CFBundleDevelopmentRegion</key>
 	<string>en</string>
+	<key>CFBundleLocalizations</key>
+	<array>
+		<string>en</string>
+		<string>da</string>
+		<string>de</string>
+		<string>fr</string>
+		<string>it</string>
+		<string>es</string>
+		<string>pt</string>
+		<string>nb</string>
+	</array>
 	<key>CFBundleDisplayName</key>
 	<string>Stellar Notes</string>
 	<key>CFBundleExecutable</key>

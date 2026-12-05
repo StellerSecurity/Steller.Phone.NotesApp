@@ -1,0 +1,28 @@
+<?xml version='1.0' encoding='utf-8'?>
+<resources>
+  <string name="local_export_close">Lokalen Export schließen</string>
+  <string name="local_export_contents">In deiner Datei</string>
+  <string name="local_export_notes">Notizen</string>
+  <string name="local_export_folders">Ordner</string>
+  <string name="local_export_privacy_title">Datei privat aufbewahren</string>
+  <string name="local_export_locked_notes">Gesperrte Notizen bleiben verschlüsselt und benötigen weiterhin ihren eigenen Notizcode.</string>
+  <string name="local_export_save">Speicherort wählen</string>
+  <string name="local_export_ready">Deine ursprünglichen Notizen bleiben in der App.</string>
+  <string name="local_export_saving">Speichern…</string>
+  <string name="local_export_done">Fertig</string>
+  <string name="local_export_saved">Datei lokal gespeichert. Deine Notizen sind unverändert.</string>
+  <string name="local_export_failed">Die Datei konnte nicht gespeichert werden. Am Ziel kann eine unvollständige Datei liegen. Deine Notizen sind unverändert. Schließe diese Ansicht und versuche es erneut.</string>
+  <string name="local_export_auth_title">Telefoncode bestätigen</string>
+  <string name="local_export_auth_copy">Gib Geräte-PIN, Muster oder Passwort ein, um deine Notizen zu exportieren.</string>
+  <string name="local_export_set_code">Richte vor dem Export eine PIN, ein Muster oder ein Passwort in den Telefoneinstellungen ein.</string>
+  <string name="local_export_android_required">Android 11 oder neuer ist erforderlich, um diese Aktion nur mit dem Telefoncode zu bestätigen.</string>
+  <string name="local_export_auth_failed">Dein Telefoncode konnte nicht bestätigt werden. Schließe diese Ansicht und versuche es erneut.</string>
+  <string name="local_export_expired">Der Export ist abgelaufen. Schließe diese Ansicht und beginne erneut.</string>
+  <string name="local_export_warning_confirm">Verstanden – weiter</string>
+  <string name="local_export_warning_cancel">Abbrechen</string>
+  <string name="backup_export_title">Verschlüsselte Sicherung</string>
+  <string name="backup_export_intro">Speichere deine verschlüsselten Notizen und Ordner. Bewahre den separaten 30-stelligen Code sicher auf.</string>
+  <string name="backup_export_privacy">Die gesamte Sicherungsdatei ist verschlüsselt. Bewahre den 30-stelligen Code getrennt auf; ohne ihn kann die Sicherung nicht wiederhergestellt werden.</string>
+  <string name="backup_export_warning_title">Verschlüsselte Sicherung speichern?</string>
+  <string name="backup_export_warning_copy">Zum Wiederherstellen brauchst du diese Datei und den separaten 30-stelligen Code. Stellar kann einen verlorenen Code nicht wiederherstellen. Bewahre den Code getrennt auf und teile beides nur mit Personen, denen du vertraust. Deine ursprünglichen Notizen bleiben in der App.</string>
+</resources>

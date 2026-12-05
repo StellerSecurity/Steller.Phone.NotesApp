@@ -1,0 +1,19 @@
+<?xml version='1.0' encoding='utf-8'?>
+<resources>
+    <string name="recovery_label">Notes-Wiederherstellung</string>
+    <string name="recovery_close">✕</string>
+    <string name="recovery_close_description">Wiederherstellung ohne Export schließen</string>
+    <string name="recovery_title">Lokale Notizen wiederherstellen</string>
+    <string name="recovery_intro">Speichere eine verschlüsselte Kopie der lokalen App-Daten für die Wiederherstellung durch den Support. Deine Originaldateien werden weder verschoben noch zurückgesetzt oder überschrieben. Du brauchst kein Konto. Es wird nichts automatisch hochgeladen.</string>
+    <string name="recovery_password_notice">Die Kopie wird für Stellar Support verschlüsselt. Der Support kann das exportierte Paket entschlüsseln und die Dateien darin prüfen. Notizen, die bereits mit deinem bisherigen App-Passwort geschützt sind, bleiben geschützt. Dieses Werkzeug kann das Passwort nicht umgehen. Gib dein Stellar-ID-Passwort hier nicht ein und sende es nicht an den Support.</string>
+    <string name="recovery_disclosure">Ich verstehe, dass die Kopie private Notizen, Ordner, Einstellungen und Anmeldeinformationen enthalten kann und Stellar Support sie prüfen kann.</string>
+    <string name="recovery_consent">Ich stimme zu, eine verschlüsselte Kopie zur Wiederherstellung zu erstellen. Ich wähle den Speicherort und entscheide, ob ich sie mit Stellar Support teile.</string>
+    <string name="recovery_export">Verschlüsselte Wiederherstellungskopie speichern</string>
+    <string name="recovery_ready">Die Originaldaten bleiben auf diesem Telefon. Teile die gespeicherte Datei nur über einen Supportkanal, dem du vertraust.</string>
+    <string name="recovery_preparing">Verschlüsselte Kopie wird vorbereitet und geprüft…</string>
+    <string name="recovery_saving">Verschlüsselte Wiederherstellungskopie wird gespeichert…</string>
+    <string name="recovery_saved">Die Wiederherstellungskopie wurde gespeichert. Deine Originaldaten sind unverändert. Es wurde nichts hochgeladen. Du kannst die gespeicherte Datei jetzt mit Stellar Support teilen.</string>
+    <string name="recovery_failed">Die Wiederherstellungskopie konnte nicht erstellt werden. Keine Originaldateien wurden geändert. Schließe andere Notes-Fenster und versuche es erneut oder kontaktiere den Support.</string>
+    <string name="recovery_cancelled">Export abgebrochen. Keine Originaldateien wurden geändert.</string>
+    <string name="recovery_save_failed">Das Speichern wurde nicht abgeschlossen. Am gewählten Speicherort kann eine unvollständige Datei liegen. Sende diese Datei nicht. Keine Originaldateien wurden geändert. Versuche es erneut.</string>
+</resources>

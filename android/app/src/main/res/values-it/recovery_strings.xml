@@ -1,0 +1,19 @@
+<?xml version='1.0' encoding='utf-8'?>
+<resources>
+    <string name="recovery_label">Ripristino di Notes</string>
+    <string name="recovery_close">✕</string>
+    <string name="recovery_close_description">Chiudi il ripristino senza esportare</string>
+    <string name="recovery_title">Recupera le tue note locali</string>
+    <string name="recovery_intro">Salva una copia cifrata dei dati locali di questa app per ricevere assistenza nel recupero. I file originali non verranno spostati, reimpostati o sovrascritti. Non serve un account e non viene caricato nulla automaticamente.</string>
+    <string name="recovery_password_notice">La copia viene cifrata per Stellar Support. Il supporto può decifrare il pacchetto esportato ed esaminare i file al suo interno. Le note già protette con la vecchia password dell’app restano protette; questo strumento non può aggirarla. Non inserire né inviare la password del tuo Stellar ID.</string>
+    <string name="recovery_disclosure">Comprendo che la copia può contenere note private, cartelle, impostazioni e informazioni di accesso, e che Stellar Support può esaminarla.</string>
+    <string name="recovery_consent">Acconsento a creare una copia cifrata per il recupero. Scelgo dove salvarla e se condividerla con Stellar Support.</string>
+    <string name="recovery_export">Salva copia cifrata per il recupero</string>
+    <string name="recovery_ready">I dati originali restano su questo telefono. Dopo il salvataggio, condividi il file solo tramite un canale di supporto di cui ti fidi.</string>
+    <string name="recovery_preparing">Preparazione e verifica della copia cifrata…</string>
+    <string name="recovery_saving">Salvataggio della copia cifrata per il recupero…</string>
+    <string name="recovery_saved">Copia per il recupero salvata. I dati originali non sono stati modificati. Non è stato caricato nulla. Ora puoi condividere il file salvato con Stellar Support.</string>
+    <string name="recovery_failed">Impossibile preparare la copia per il recupero. Nessun file originale è stato modificato. Chiudi le altre finestre di Notes e riprova oppure contatta il supporto.</string>
+    <string name="recovery_cancelled">Esportazione annullata. Nessun file originale è stato modificato.</string>
+    <string name="recovery_save_failed">Il salvataggio non è stato completato. La destinazione scelta potrebbe contenere un file incompleto: non inviarlo. Nessun file originale è stato modificato. Riprova.</string>
+</resources>

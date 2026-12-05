@@ -39,7 +39,7 @@ import type { NoteV1 } from '../app/models/NoteV1';
 import type { OutboxOp } from '../app/models/Sync';
 
 const appearance = registerPlugin<{
-  appearance(options: { theme: string; overlay: string }): Promise<void>;
+  appearance(options: { theme: string; overlay: string; language?: string }): Promise<void>;
   selectionFeedback(): Promise<{ performed: boolean }>;
   errorFeedback(): Promise<{ performed: boolean }>;
   successFeedback(): Promise<{ performed: boolean }>;
@@ -67,7 +67,7 @@ export function nativeShareLink(url: string): Promise<{ activityType?: string }>
   return Capacitor.isNativePlatform() ? Share.share({ title: 'Stellar Secret', url }) : null;
 }
 export async function updateNativeAppearance(theme: 'light' | 'dark', overlay: 'none' | 'modal' | 'popover'): Promise<void> {
-  if (Capacitor.isNativePlatform()) await appearance.appearance({ theme, overlay });
+  if (Capacitor.isNativePlatform()) await appearance.appearance({ theme, overlay, language: document.documentElement.lang || 'en' });
 }
 
 export function sanitizeEditorHtml(html: string): string {
@@ -88,7 +88,7 @@ export async function createRuntime(onChange: (snapshot: any) => void, platform:
   const screenProtection = platform.screenProtection || new ScreenshotProtectionService();
   const screenshotToggle = !!platform.screenProtection || Capacitor.isNativePlatform();
   const initialScreenProtection = screenshotToggle
-    ? screenProtection.applyCurrentSetting().then(() => screenProtection.isEnabled()) : Promise.resolve(true);
+    ? screenProtection.applyCurrentSetting().then(() => screenProtection.isEnabled()) : Promise.resolve(false);
   const http = platform.http || createBrowserHttpClient();
   const disk = platform.storage || await openNotesDatabase();
   let initialPreferences: Promise<any[]> | null = Promise.all([disk.get('notes.design.preferences.v1'), disk.get('ssAppearanceMode')]);
@@ -492,64 +492,101 @@ export async function createRuntime(onChange: (snapshot: any) => void, platform:
     snapshot,
     sync,
     async resolveConflicts() {
-      await exclusive(async () => {
+      let step: 'queueRead' | 'remoteRead' | 'localDraft' | 'remoteDecrypt' | 'queuedDecrypt' | 'localWrite' | 'queueWrite' = 'queueRead';
+      try { await exclusive(async () => {
         const queued = await outbox.getAll();
         const ops = queued.filter(op => op.conflict);
         const versions: Record<string, number> = {};
         for (const op of ops) for (const note of op.payload.notes || []) versions[note.id] = Math.max(versions[note.id] || 0, Number(note.last_modified));
         if (!Object.keys(versions).length) return;
         const generation = outbox.generation;
+        step = 'remoteRead';
         const incoming = await api.download(0);
         if (disposed || generation !== outbox.generation || !auth.isLoggedIn) throw new Error('Note session changed');
+        const plannedCopies: LocalNote[] = [];
+        const plannedPasswords = new Map<string, string>();
         const content = (note: LocalNote) => JSON.stringify([note.title || '', note.text,
           note.folder_id ?? null, note.folder || '', !!note.protected, !!note.favorite,
           !!note.pinned, !!note.deleted, !!note.auto_wipe, note.deleted_at ?? null]);
         for (const id of Object.keys(versions)) {
-          const source = records.find(note => note.id === id);
-          if (!source) throw new Error('conflictNoteMissing');
-          const sourceVersion = Number(source.last_modified);
-          let latestQueued = versions[id];
+          step = 'localDraft';
+          const local = records.find(note => note.id === id);
+          let latestQueuedNote: NoteV1 | undefined;
           for (const op of queued) if (op.type === 'upload') for (const note of op.payload.notes) {
-            if (note.id === id) latestQueued = Math.max(latestQueued, Number(note.last_modified));
+            if (note.id === id && (!latestQueuedNote || Number(note.last_modified) > Number(latestQueuedNote.last_modified))) latestQueuedNote = note;
           }
-          if (!Number.isSafeInteger(sourceVersion) || sourceVersion < latestQueued) throw new Error('conflictNoteChanged');
-          // The user preserves the latest local draft, including queued uploads
-          // still waiting after a transient failure. Do not replay those drafts
-          // against the server original after this choice has completed.
-          versions[id] = sourceVersion;
+          if (!latestQueuedNote || !Number.isSafeInteger(Number(latestQueuedNote.last_modified))) throw new Error('conflictNoteMissing');
+          const queuedVersion = Number(latestQueuedNote.last_modified);
+          const localVersion = Number(local?.last_modified);
+          if (local && !Number.isSafeInteger(localVersion)) throw new Error('conflictNoteChanged');
+          // Older releases may leave a durable encrypted upload without the
+          // matching visible record. Authenticate that saved draft before any
+          // mutation instead of leaving the whole conflict selection blocked.
+          const sources: LocalNote[] = [];
+          if (!local || localVersion < queuedVersion) {
+            step = 'queuedDecrypt';
+            const recovered = await api.openQueuedDraft(latestQueuedNote);
+            sources.push(recovered);
+            // A different visible draft must survive as well. Never replace it
+            // merely because the outbox has a higher version number.
+            if (local && content(local) !== content(recovered)) sources.push(local);
+          } else sources.push(local);
+          versions[id] = Math.max(queuedVersion, local ? localVersion : 0);
           const encrypted = incoming?.notes.find(note => note.id === id);
+          let server: LocalNote | undefined;
           if (encrypted && !(encrypted.deleted && !encrypted.text)) {
-            const server = { ...encrypted,
+            step = 'remoteDecrypt';
+            server = { ...encrypted,
               title: encrypted.title ? await keys.decryptText(unpackCipherBlob(encrypted.title), id + '#title') : '',
               text: await keys.decryptText(unpackCipherBlob(encrypted.text), id),
               deleted_at: encrypted.deleted ? Number(encrypted.deleted_at || encrypted.last_modified) : undefined };
             // Versions can differ even when both devices hold the exact same draft.
             // Compare all stored content and flags locally, without rewriting HTML.
-            if (content(source) === content(server)) continue;
           }
-          // The preserved copy and its origin are saved before changing the outbox.
-          // Reuse it after an interrupted resolution, including across app restarts.
-          let copy = records.find(note => note.conflict_origin?.id === id
-            && note.conflict_origin.version === Number(source.last_modified)
-            && content(note) === content(source));
-          if (!copy) {
-            copy = { ...source, id: crypto.randomUUID(), base_version: 0,
-              last_modified: nextNoteVersion(records), sync_pending: true,
-              conflict_origin: { id, version: Number(source.last_modified) } };
-            records.push(copy);
-            state.markPendingMutation(copy.id, 'update', Number(copy.last_modified));
+          for (const source of sources) {
+            if (server && content(source) === content(server)) continue;
+            step = 'localDraft';
+            // The preserved copy and its origin are saved before changing the outbox.
+            // Reuse it after an interrupted resolution, including across app restarts.
+            let copy = [...records, ...plannedCopies].find(note => note.conflict_origin?.id === id
+              && note.conflict_origin.version === Number(source.last_modified)
+              && content(note) === content(source));
+            if (!copy) {
+              copy = { ...source, id: crypto.randomUUID(), base_version: 0,
+                last_modified: nextNoteVersion([...records, ...plannedCopies]), sync_pending: true,
+                conflict_origin: { id, version: Number(source.last_modified) } };
+              plannedCopies.push(copy);
+            }
+            if (source === local && notePasswords.has(id)) plannedPasswords.set(copy.id, notePasswords.get(id)!);
           }
-          if (notePasswords.has(id)) notePasswords.set(copy.id, notePasswords.get(id)!);
         }
         if (disposed || generation !== outbox.generation || !auth.isLoggedIn) throw new Error('Note session changed');
+        // Validate the WHOLE selection before adding any draft to the live
+        // collection. A later unreadable/missing/newer draft must not leave
+        // an earlier copy visible or eligible for automatic upload on failure.
+        records = [...records, ...plannedCopies];
+        for (const copy of plannedCopies) state.markPendingMutation(copy.id, 'update', Number(copy.last_modified));
+        for (const [id, password] of plannedPasswords) notePasswords.set(id, password);
+        step = 'localWrite';
         await persist();
         if (disposed || generation !== outbox.generation || !auth.isLoggedIn) throw new Error('Note session changed');
+        step = 'queueWrite';
         await outbox.discardChosenVersions(versions);
         records = records.filter(note => !(note.id in versions));
         for (const id of Object.keys(versions)) { state.clearPendingMutation(id); notePasswords.delete(id); dirtyViews.delete(id); }
         editingId = null; conflicts = [];
+        step = 'localWrite';
         await persist(); await queueUnsaved();
-      });
+      }); } catch (error: any) {
+        // Production builds must explain the failed step without exposing note
+        // contents, identifiers, encryption material or the original exception.
+        if (['conflictNoteMissing', 'conflictNoteChanged', 'Note session changed',
+          'identitySessionExpired', 'reauthenticationRequired'].includes(error?.message) || error?.status === 401) throw error;
+        const failures = { queueRead: 'conflictQueueReadFailed', remoteRead: 'conflictRemoteReadFailed',
+          localDraft: 'conflictDraftReadFailed', queuedDecrypt: 'conflictDraftReadFailed', remoteDecrypt: 'conflictRemoteDecryptFailed',
+          localWrite: 'conflictLocalWriteFailed', queueWrite: 'conflictQueueWriteFailed' };
+        throw new Error(failures[step]);
+      }
       await sync(); emit();
     },
     setEditing(id: string | null) { editingId = id; },

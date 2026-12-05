@@ -89,8 +89,8 @@ public class MainActivity extends BridgeActivity {
     boolean isScreenProtectionEnabled() {
         Object value = getSharedPreferences("CapacitorStorage", MODE_PRIVATE)
             .getAll().get("screenshot_protection_enabled");
-        // Preserve the existing preference; missing or invalid values stay protected.
-        return !Boolean.FALSE.equals(value) && !"false".equals(value);
+        // Preserve an explicit choice; new installs leave screen protection off.
+        return Boolean.TRUE.equals(value) || "true".equals(value);
     }
 
     boolean setScreenProtectionEnabled(boolean enabled) {

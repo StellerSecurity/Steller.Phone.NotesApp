@@ -1,0 +1,28 @@
+<?xml version='1.0' encoding='utf-8'?>
+<resources>
+  <string name="local_export_close">Chiudi esportazione locale</string>
+  <string name="local_export_contents">Nel tuo file</string>
+  <string name="local_export_notes">Note</string>
+  <string name="local_export_folders">Cartelle</string>
+  <string name="local_export_privacy_title">Mantieni privato il file</string>
+  <string name="local_export_locked_notes">Le note bloccate restano cifrate e richiedono ancora il proprio codice.</string>
+  <string name="local_export_save">Scegli posizione</string>
+  <string name="local_export_ready">Le note originali restano nell’app.</string>
+  <string name="local_export_saving">Salvataggio…</string>
+  <string name="local_export_done">Fine</string>
+  <string name="local_export_saved">File salvato localmente. Le note non sono state modificate.</string>
+  <string name="local_export_failed">Impossibile salvare il file. La destinazione potrebbe contenere un file incompleto. Le note non sono state modificate. Chiudi questa schermata e riprova.</string>
+  <string name="local_export_auth_title">Conferma il codice del telefono</string>
+  <string name="local_export_auth_copy">Inserisci PIN, sequenza o password del dispositivo per esportare le note.</string>
+  <string name="local_export_set_code">Configura un PIN, una sequenza o una password nelle impostazioni del telefono prima di esportare.</string>
+  <string name="local_export_android_required">Serve Android 11 o successivo per confermare questa azione solo con il codice del telefono.</string>
+  <string name="local_export_auth_failed">Impossibile verificare il codice del telefono. Chiudi questa schermata e riprova.</string>
+  <string name="local_export_expired">La sessione di esportazione è scaduta. Chiudi questa schermata e ricomincia.</string>
+  <string name="local_export_warning_confirm">Ho capito — continua</string>
+  <string name="local_export_warning_cancel">Annulla</string>
+  <string name="backup_export_title">Backup cifrato</string>
+  <string name="backup_export_intro">Salva le note e le cartelle cifrate. Conserva al sicuro il codice separato di 30 cifre.</string>
+  <string name="backup_export_privacy">L’intero file di backup è cifrato. Conserva separatamente il codice di 30 cifre: senza di esso non è possibile ripristinare il backup.</string>
+  <string name="backup_export_warning_title">Salvare il backup cifrato?</string>
+  <string name="backup_export_warning_copy">Per ripristinare servono questo file e il codice separato di 30 cifre. Stellar non può recuperare un codice perso. Conserva il codice separatamente e condividi entrambi solo con persone fidate. Le note originali restano nell’app.</string>
+</resources>

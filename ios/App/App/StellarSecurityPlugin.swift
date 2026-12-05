@@ -54,6 +54,10 @@ public final class StellarSecurityPlugin: CAPPlugin, CAPBridgedPlugin {
             call.reject("Invalid appearance"); return
         }
         DispatchQueue.main.async {
+            if let language = call.getString("language"), language.range(of: "^[a-z]{2,3}(-[A-Za-z]{2,4})?$", options: .regularExpression) != nil {
+                UserDefaults.standard.set(language, forKey: "notesLanguage")
+                BiometricScreenLock.shared.refreshLanguage()
+            }
             UserDefaults.standard.set(theme == "dark", forKey: "notesDarkTheme")
             self.bridge?.viewController?.overrideUserInterfaceStyle = theme == "dark" ? .dark : .light
             call.resolve()
@@ -67,6 +71,27 @@ final class BiometricScreenLock: NSObject {
     private weak var content: UIView?
     private var cover: UIView?
     private let message = UILabel()
+    private let unlock = UIButton(type: .system)
+    private let lockText: [String: [String: String]] = [
+        "en": ["message": "Unlock to see your notes.", "unlock": "Unlock Notes", "cancel": "Cancel", "setup": "Set up a device passcode in iOS Settings, then try again.", "reason": "Unlock Stellar Notes", "cancelled": "Unlock cancelled. Your notes remain hidden."],
+        "da": ["message": "Unlock to see your notes.", "unlock": "Unlock Notes", "cancel": "Annuller", "setup": "Indstil en enhedskode i iOS-indstillinger, og prøv igen.", "reason": "Unlock Stellar Notes", "cancelled": "Unlock cancelled. Your notes remain hidden."],
+        "de": ["message": "Entsperre, um deine Notizen zu sehen.", "unlock": "Stellar Notes entsperren", "cancel": "Abbrechen", "setup": "Richte einen Gerätecode in den iOS-Einstellungen ein und versuche es erneut.", "reason": "Stellar Notes entsperren", "cancelled": "Entsperren abgebrochen. Deine Notizen bleiben verborgen."],
+        "fr": ["message": "Déverrouillez pour voir vos notes.", "unlock": "Déverrouiller Stellar Notes", "cancel": "Annuler", "setup": "Configurez un code dans les réglages iOS, puis réessayez.", "reason": "Déverrouiller Stellar Notes", "cancelled": "Déverrouillage annulé. Vos notes restent masquées."],
+        "it": ["message": "Sblocca per vedere le tue note.", "unlock": "Sblocca Stellar Notes", "cancel": "Annulla", "setup": "Configura un codice nelle impostazioni iOS e riprova.", "reason": "Sblocca Stellar Notes", "cancelled": "Sblocco annullato. Le note restano nascoste."],
+        "es": ["message": "Desbloquea para ver tus notas.", "unlock": "Desbloquear Stellar Notes", "cancel": "Cancelar", "setup": "Configura un código en los ajustes de iOS e inténtalo de nuevo.", "reason": "Desbloquear Stellar Notes", "cancelled": "Desbloqueo cancelado. Tus notas siguen ocultas."],
+        "pt": ["message": "Desbloqueie para ver suas notas.", "unlock": "Desbloquear Stellar Notes", "cancel": "Cancelar", "setup": "Configure um código nos ajustes do iOS e tente novamente.", "reason": "Desbloquear Stellar Notes", "cancelled": "Desbloqueio cancelado. Suas notas continuam ocultas."],
+        "nb": ["message": "Lås opp for å se notatene dine.", "unlock": "Lås opp Stellar Notes", "cancel": "Avbryt", "setup": "Konfigurer en enhetskode i iOS-innstillingene og prøv igjen.", "reason": "Lås opp Stellar Notes", "cancelled": "Opplåsing avbrutt. Notatene dine er fortsatt skjult."]
+    ]
+    private func text(_ key: String) -> String {
+        let saved = UserDefaults.standard.string(forKey: "notesLanguage")
+        let code = (saved ?? Locale.preferredLanguages.first ?? "en").lowercased().components(separatedBy: "-")[0]
+        let language = code == "no" ? "nb" : code
+        return lockText[language]?[key] ?? lockText["en"]?[key] ?? key
+    }
+    func refreshLanguage() {
+        message.text = text("message")
+        unlock.setTitle(text("unlock"), for: .normal)
+    }
     private var locked = false
     private var context: LAContext?
     private var pending: ((Bool) -> Void)?
@@ -92,14 +117,13 @@ final class BiometricScreenLock: NSObject {
         title.font = .systemFont(ofSize: 26, weight: .bold)
         title.textAlignment = .center
         title.textColor = .label
-        message.text = "Unlock to see your notes."
+        message.text = text("message")
         message.font = .systemFont(ofSize: 16)
         message.textColor = .secondaryLabel
         message.textAlignment = .center
         message.numberOfLines = 0
         message.accessibilityTraits = .updatesFrequently
-        let unlock = UIButton(type: .system)
-        unlock.setTitle("Unlock Notes", for: .normal)
+        unlock.setTitle(text("unlock"), for: .normal)
         unlock.titleLabel?.font = .systemFont(ofSize: 16, weight: .semibold)
         unlock.setTitleColor(.white, for: .normal)
         unlock.backgroundColor = UIColor(red: 39/255, green: 97/255, blue: 252/255, alpha: 1)
@@ -158,9 +182,9 @@ final class BiometricScreenLock: NSObject {
     private func authenticate(_ completion: @escaping (Bool) -> Void) {
         let context = LAContext()
         context.touchIDAuthenticationAllowableReuseDuration = 0
-        context.localizedCancelTitle = "Cancel"
+        context.localizedCancelTitle = text("cancel")
         guard context.canEvaluatePolicy(.deviceOwnerAuthentication, error: nil) else {
-            message.text = "Set up a device passcode in iOS Settings, then try again."
+            message.text = text("setup")
             completion(false)
             return
         }
@@ -168,7 +192,7 @@ final class BiometricScreenLock: NSObject {
         self.context = context
         request += 1
         let revision = request
-        context.evaluatePolicy(.deviceOwnerAuthentication, localizedReason: "Unlock Stellar Notes") { success, _ in
+        context.evaluatePolicy(.deviceOwnerAuthentication, localizedReason: text("reason")) { success, _ in
             DispatchQueue.main.async { self.finish(revision, success: success) }
         }
     }
@@ -178,7 +202,7 @@ final class BiometricScreenLock: NSObject {
         pending = nil
         context = nil
         request += 1
-        if !success { message.text = "Unlock cancelled. Your notes remain hidden." }
+        if !success { message.text = text("cancelled") }
         completion(success)
     }
 
@@ -195,6 +219,6 @@ final class BiometricScreenLock: NSObject {
         cover?.isHidden = true
         content?.isHidden = false
         content?.accessibilityElementsHidden = false
-        message.text = "Unlock to see your notes."
+        message.text = text("message")
     }
 }

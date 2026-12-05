@@ -945,17 +945,106 @@ describe('Original design with existing Notes services', () => {
     expect(runtime.snapshot().notes.map((n: any) => n.title).sort()).toEqual(['Desktop draft','Mobile draft','Separately edited copy']);
     expect(runtime.snapshot().notes.find((n: any) => n.id === copy.id).title).toBe('Separately edited copy');
   });
-  it('retains the queue if it contains a newer draft than the locally selected version', async () => {
+  it('retains the queue if its claimed newer draft version fails authentication', async () => {
     signedIn(); await start(); await runtime.save([note()], []); await runtime.sync();
     const original = runtime.snapshot().notes[0];
     await runtime.save([{ ...original, title: 'Mobile draft' }], []);
     const queued = storage.get('notes.sync.outbox.v1');
     queued[0].conflict = true; queued[0].payload.notes[0].last_modified += 100;
     await disk.set('notes.sync.outbox.v1', queued);
-    await expectAsync(runtime.resolveConflicts()).toBeRejectedWithError('conflictNoteChanged');
+    await expectAsync(runtime.resolveConflicts()).toBeRejectedWithError('conflictDraftReadFailed');
     expect(storage.get('notes.sync.outbox.v1')).toEqual(queued);
     expect(runtime.snapshot().notes.length).toBe(1);
     expect(runtime.snapshot().notes[0].title).toBe('Mobile draft');
+  });
+  for (const missing of [true, false]) it('recovers the latest authenticated queued draft when the visible draft is missing or stale; missing=' + missing, async () => {
+    signedIn(); await start(); await runtime.save([note()], []); await runtime.sync();
+    const original = runtime.snapshot().notes[0];
+    const keys = new CryptoKeyService(); await keys.importEAK(root);
+    const server = remote.get(original.id);
+    remote.set(original.id, { ...server, title: packCipherBlob(await keys.encryptText('Desktop draft', original.id + '#title')),
+      last_modified: server.last_modified + 500, edit_session: 'other-desktop-session' });
+    await runtime.save([{ ...original, title: 'Older local draft' }], []);
+    const older = JSON.parse(storage.get('notes'));
+    await runtime.save([{ ...runtime.snapshot().notes[0], title: 'Newest queued draft', html: '<p>Newest</p><p><br></p><p>Saved offline</p>', folder: 'Work' }], ['Work']);
+    await runtime.sync();
+    expect(runtime.snapshot().conflicts).toContain(original.id);
+    await disk.set('notes', JSON.stringify(missing ? [] : older));
+    runtime.dispose(); await start();
+    await runtime.resolveConflicts();
+    const titles = runtime.snapshot().notes.map((n: any) => n.title).sort();
+    expect(titles).toEqual((missing ? ['Desktop draft', 'Newest queued draft'] : ['Desktop draft', 'Newest queued draft', 'Older local draft']).sort());
+    const recovered = runtime.snapshot().notes.find((n: any) => n.title === 'Newest queued draft');
+    expect(recovered.html).toBe('<p>Newest</p><p><br></p><p>Saved offline</p>');
+    expect(recovered.folder).toBe('Work');
+    const ids = runtime.snapshot().notes.map((n: any) => n.id).sort();
+    for (let retry = 0; retry < 3; retry++) { await runtime.resolveConflicts(); await runtime.sync(); }
+    runtime.dispose(); await start(); await runtime.sync();
+    expect(runtime.snapshot().notes.map((n: any) => n.id).sort()).toEqual(ids);
+    expect(runtime.snapshot().conflicts).toEqual([]);
+    expect(storage.get('notes.sync.outbox.v1')).toEqual([]);
+  });
+  for (const failedStep of ['download', 'decrypt', 'storage']) it('identifies conflict resolution ' + failedStep + ' failures without exposing notes or losing the queue', async () => {
+    signedIn(); await start(); await runtime.save([note()], []); await runtime.sync();
+    const original = runtime.snapshot().notes[0];
+    const keys = new CryptoKeyService(); await keys.importEAK(root);
+    const server = remote.get(original.id);
+    remote.set(original.id, { ...server, title: packCipherBlob(await keys.encryptText('Server draft', original.id + '#title')),
+      last_modified: server.last_modified + 500, edit_session: 'separate-desktop-edit-session' });
+    await runtime.save([{ ...original, title: 'Local draft retained' }], []); await runtime.sync();
+    const queued = structuredClone(storage.get('notes.sync.outbox.v1'));
+    const saved = storage.get('notes');
+    if (failedStep === 'download') {
+      http.post.and.callFake((url: string) => url.endsWith('/download')
+        ? throwError(() => ({status: 503, message: 'Sensitive server response must not escape'}))
+        : throwError(() => Error('Unexpected request during failed resolution')));
+    } else if (failedStep === 'decrypt') {
+      remote.set(original.id, {...remote.get(original.id), title: 'invalid encrypted value'});
+    } else {
+      const write = disk.set;
+      disk.set = async (key: string, value: any) => {
+        if (key === 'notes') throw Error('Sensitive device path must not escape');
+        return write(key, value);
+      };
+    }
+    const expected = {download: 'conflictRemoteReadFailed', decrypt: 'conflictRemoteDecryptFailed', storage: 'conflictLocalWriteFailed'};
+    await expectAsync(runtime.resolveConflicts()).toBeRejectedWithError(expected[failedStep as keyof typeof expected]);
+    expect(storage.get('notes.sync.outbox.v1')).toEqual(queued);
+    expect(storage.get('notes')).toEqual(saved);
+    expect(runtime.snapshot().notes.some((n: any) => n.title === 'Local draft retained')).toBeTrue();
+  });
+  for (const laterFailure of ['missing', 'newer', 'cipher']) it('does not create a copy of the first conflict when a later conflict fails: ' + laterFailure, async () => {
+    signedIn(); await start();
+    const first = note('First local note');
+    const second = {...note('Second local note'), id: '98af727c-f8c0-4b2d-b70e-9f1fb216b991'};
+    await runtime.save([first, second], []); await runtime.sync();
+    const originals = runtime.snapshot().notes;
+    const keys = new CryptoKeyService(); await keys.importEAK(root);
+    for (const n of originals) {
+      const server = remote.get(n.id);
+      remote.set(n.id, {...server, title: packCipherBlob(await keys.encryptText('Desktop ' + n.id, n.id + '#title')),
+        last_modified: server.last_modified + 500, edit_session: 'other-desktop-session'});
+    }
+    await runtime.save(originals.map((n: any) => ({...n, title: 'Phone ' + n.id})), []); await runtime.sync();
+    if (laterFailure === 'missing') {
+      const saved = JSON.parse(storage.get('notes'));
+      await disk.set('notes', JSON.stringify(saved.filter((n: any) => n.id !== second.id)));
+      const damaged = structuredClone(storage.get('notes.sync.outbox.v1'));
+      for (const op of damaged) for (const n of op.payload.notes) if (n.id === second.id) n.text = 'unreadable queued draft';
+      await disk.set('notes.sync.outbox.v1', damaged);
+      runtime.dispose(); await start();
+    } else if (laterFailure === 'newer') {
+      const queued = structuredClone(storage.get('notes.sync.outbox.v1'));
+      for (const op of queued) for (const n of op.payload.notes) if (n.id === second.id) n.last_modified += 1000;
+      await disk.set('notes.sync.outbox.v1', queued);
+    } else remote.set(second.id, {...remote.get(second.id), title: 'invalid encrypted title'});
+    const before = runtime.snapshot().notes.map((n: any) => n.id);
+    const saved = storage.get('notes');
+    const queued = structuredClone(storage.get('notes.sync.outbox.v1'));
+    await expectAsync(runtime.resolveConflicts()).toBeRejected();
+    expect(runtime.snapshot().notes.map((n: any) => n.id)).toEqual(before);
+    expect(storage.get('notes')).toEqual(saved);
+    expect(storage.get('notes.sync.outbox.v1')).toEqual(queued);
   });
   it('uses real password encryption for note locks', async () => {
     await start(); const view = note(); await runtime.save([view], []);

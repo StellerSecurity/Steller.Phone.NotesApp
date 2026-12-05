@@ -1,0 +1,19 @@
+<?xml version='1.0' encoding='utf-8'?>
+<resources>
+    <string name="recovery_label">Notes-gjenoppretting</string>
+    <string name="recovery_close">✕</string>
+    <string name="recovery_close_description">Lukk gjenoppretting uten å eksportere</string>
+    <string name="recovery_title">Gjenopprett lokale notater</string>
+    <string name="recovery_intro">Lagre en kryptert kopi av appens lokale data for å få hjelp til gjenoppretting. Originalfilene blir ikke flyttet, nullstilt eller overskrevet. Du trenger ingen konto, og ingenting lastes opp automatisk.</string>
+    <string name="recovery_password_notice">Kopien krypteres for Stellar Support. Brukerstøtten kan dekryptere den eksporterte pakken og undersøke filene. Notater som allerede er beskyttet med det gamle app-passordet, forblir beskyttet. Dette verktøyet kan ikke omgå passordet. Ikke skriv inn eller send passordet til din Stellar ID.</string>
+    <string name="recovery_disclosure">Jeg forstår at kopien kan inneholde private notater, mapper, innstillinger og innloggingsinformasjon, og at Stellar Support kan undersøke den.</string>
+    <string name="recovery_consent">Jeg samtykker til å opprette en kryptert kopi for gjenoppretting. Jeg velger hvor den lagres, og om jeg deler den med Stellar Support.</string>
+    <string name="recovery_export">Lagre kryptert gjenopprettingskopi</string>
+    <string name="recovery_ready">Originaldataene blir på denne telefonen. Del den lagrede filen bare gjennom en støttekanal du stoler på.</string>
+    <string name="recovery_preparing">Klargjør og kontrollerer den krypterte kopien…</string>
+    <string name="recovery_saving">Lagrer kryptert gjenopprettingskopi…</string>
+    <string name="recovery_saved">Gjenopprettingskopien er lagret. Originaldataene er ikke endret. Ingenting er lastet opp. Du kan nå dele den lagrede filen med Stellar Support.</string>
+    <string name="recovery_failed">Kunne ikke klargjøre gjenopprettingskopien. Ingen originalfiler er endret. Lukk andre Notes-vinduer og prøv igjen, eller kontakt brukerstøtten.</string>
+    <string name="recovery_cancelled">Eksporten ble avbrutt. Ingen originalfiler er endret.</string>
+    <string name="recovery_save_failed">Lagringen ble ikke fullført. Det valgte lagringsstedet kan inneholde en ufullstendig fil. Ikke send den. Ingen originalfiler er endret. Prøv igjen.</string>
+</resources>

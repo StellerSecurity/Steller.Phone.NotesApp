@@ -1,0 +1,11 @@
+<?xml version='1.0' encoding='utf-8'?>
+<resources>
+  <string name="biometric_lock_title">Stellar Notes entsperren</string>
+  <string name="biometric_lock_message">Entsperre, um deine Notizen zu sehen.</string>
+  <string name="biometric_lock_unlock">Biometrisch entsperren</string>
+  <string name="biometric_lock_passcode">Gerätecode verwenden</string>
+  <string name="biometric_lock_prompt">Bestätige deine Identität, um Notes zu öffnen.</string>
+  <string name="biometric_lock_retry">Nicht erkannt. Versuche es erneut.</string>
+  <string name="biometric_lock_cancelled">Entsperren abgebrochen. Deine Notizen bleiben verborgen.</string>
+  <string name="biometric_lock_device_setup">Richte eine Bildschirmsperre in den Android-Einstellungen ein und versuche es erneut.</string>
+</resources>

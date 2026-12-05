@@ -1,0 +1,4 @@
+"NSFaceIDUsageDescription" = "Use Face ID to unlock the Notes screen on this device.";
+"NSCameraUsageDescription" = "Allow camera access to attach images to notes.";
+"NSPhotoLibraryUsageDescription" = "Allow photo library access to attach images to notes.";
+"NSPhotoLibraryAddUsageDescription" = "Allow saving images to your photo library when needed.";

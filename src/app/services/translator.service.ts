@@ -10,6 +10,9 @@ import * as DaLangTranslations from "src/assets/i18n/da.json";
 import * as DeLangTranslations from "src/assets/i18n/de.json";
 import * as FrLangTranslations from "src/assets/i18n/fr.json";
 import * as SeLangTranslations from "src/assets/i18n/se.json";
+import * as ItLangTranslations from "src/assets/i18n/it.json";
+import * as PtLangTranslations from "src/assets/i18n/pt.json";
+import * as NbLangTranslations from "src/assets/i18n/nb.json";
 @Injectable({
   providedIn: "root",
 })
@@ -17,12 +20,13 @@ export class TranslatorService {
   language: string = "en";
   allTranslations: any;
   private readonly LANGUAGE_PREFERENCE_KEY = "app_language";
-  private readonly supportedLanguages = ["en", "es", "nl", "da", "de", "fr", "se"];
+  private readonly supportedLanguages = ["en", "es", "nl", "da", "de", "fr", "se", "it", "pt", "nb"];
   constructor(private http: HttpClient, private translate: TranslateService) {
     this.loadTranslationsFromJsonFile().then(() => {});
   }
   private normalizeLanguage(lang: string): string {
     const normalized = lang.toLowerCase().split("-")[0];
+    if (normalized === "no") return "nb";
     if (normalized === "sv") {
       return "se";
     }
@@ -56,6 +60,12 @@ export class TranslatorService {
         return FrLangTranslations;
       case "se":
         return SeLangTranslations;
+      case "it":
+        return ItLangTranslations;
+      case "pt":
+        return PtLangTranslations;
+      case "nb":
+        return NbLangTranslations;
       case "en":
       default:
         return EnLangTranslations;
@@ -75,6 +85,9 @@ export class TranslatorService {
       { value: "da", label: "Dansk" },
       { value: "fr", label: "Français" },
       { value: "se", label: "Svenska" },
+      { value: "it", label: "Italiano" },
+      { value: "pt", label: "Português" },
+      { value: "nb", label: "Norsk bokmål" },
     ];
   }
   async loadTranslationsFromJsonFile(): Promise<void> {
