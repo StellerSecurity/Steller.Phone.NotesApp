@@ -211,7 +211,7 @@ export async function createRuntime(onChange: (snapshot: any) => void, platform:
     state.clearAppUnlockFailures();
     await persist();
   }
-  const uploadNotes = (notes: LocalNote[]) => notes.map(({ sync_pending, restore_sources, ...note }) => note);
+  const uploadNotes = (notes: LocalNote[]) => notes.map(({ sync_pending, restore_sources, conflict_origin, ...note }) => note);
   async function queueUnsaved() {
     const queued = await outbox.getAll();
     // An expired session still owns its local edits. Older builds saved new
@@ -294,7 +294,7 @@ export async function createRuntime(onChange: (snapshot: any) => void, platform:
             acknowledgedVersions.set(encrypted.id, Number(encrypted.last_modified));
           }
           if (editingId === encrypted.id || dirtyViews.has(encrypted.id) || (localNote && Number(localNote.last_modified) > Number(encrypted.last_modified))) continue;
-          merged.set(encrypted.id, { ...encrypted, text, title, restore_sources: localNote?.restore_sources, deleted_at: encrypted.deleted ? Number(encrypted.deleted_at || encrypted.last_modified) : undefined });
+          merged.set(encrypted.id, { ...encrypted, text, title, restore_sources: localNote?.restore_sources, conflict_origin: localNote?.conflict_origin, deleted_at: encrypted.deleted ? Number(encrypted.deleted_at || encrypted.last_modified) : undefined });
         }
         if (!await currentSession()) return;
         const cleanup = restorationCleanup([...merged.values()], restorationChecks);
@@ -493,18 +493,57 @@ export async function createRuntime(onChange: (snapshot: any) => void, platform:
     sync,
     async resolveConflicts() {
       await exclusive(async () => {
-        const ops = (await outbox.getAll()).filter(op => op.conflict);
+        const queued = await outbox.getAll();
+        const ops = queued.filter(op => op.conflict);
         const versions: Record<string, number> = {};
         for (const op of ops) for (const note of op.payload.notes || []) versions[note.id] = Math.max(versions[note.id] || 0, Number(note.last_modified));
+        if (!Object.keys(versions).length) return;
+        const generation = outbox.generation;
+        const incoming = await api.download(0);
+        if (disposed || generation !== outbox.generation || !auth.isLoggedIn) throw new Error('Note session changed');
+        const content = (note: LocalNote) => JSON.stringify([note.title || '', note.text,
+          note.folder_id ?? null, note.folder || '', !!note.protected, !!note.favorite,
+          !!note.pinned, !!note.deleted, !!note.auto_wipe, note.deleted_at ?? null]);
         for (const id of Object.keys(versions)) {
           const source = records.find(note => note.id === id);
           if (!source) throw new Error('conflictNoteMissing');
-          const copy = { ...source, id: crypto.randomUUID(), base_version: 0, last_modified: nextNoteVersion(records), sync_pending: true };
-          records.push(copy);
+          const sourceVersion = Number(source.last_modified);
+          let latestQueued = versions[id];
+          for (const op of queued) if (op.type === 'upload') for (const note of op.payload.notes) {
+            if (note.id === id) latestQueued = Math.max(latestQueued, Number(note.last_modified));
+          }
+          if (!Number.isSafeInteger(sourceVersion) || sourceVersion < latestQueued) throw new Error('conflictNoteChanged');
+          // The user preserves the latest local draft, including queued uploads
+          // still waiting after a transient failure. Do not replay those drafts
+          // against the server original after this choice has completed.
+          versions[id] = sourceVersion;
+          const encrypted = incoming?.notes.find(note => note.id === id);
+          if (encrypted && !(encrypted.deleted && !encrypted.text)) {
+            const server = { ...encrypted,
+              title: encrypted.title ? await keys.decryptText(unpackCipherBlob(encrypted.title), id + '#title') : '',
+              text: await keys.decryptText(unpackCipherBlob(encrypted.text), id),
+              deleted_at: encrypted.deleted ? Number(encrypted.deleted_at || encrypted.last_modified) : undefined };
+            // Versions can differ even when both devices hold the exact same draft.
+            // Compare all stored content and flags locally, without rewriting HTML.
+            if (content(source) === content(server)) continue;
+          }
+          // The preserved copy and its origin are saved before changing the outbox.
+          // Reuse it after an interrupted resolution, including across app restarts.
+          let copy = records.find(note => note.conflict_origin?.id === id
+            && note.conflict_origin.version === Number(source.last_modified)
+            && content(note) === content(source));
+          if (!copy) {
+            copy = { ...source, id: crypto.randomUUID(), base_version: 0,
+              last_modified: nextNoteVersion(records), sync_pending: true,
+              conflict_origin: { id, version: Number(source.last_modified) } };
+            records.push(copy);
+            state.markPendingMutation(copy.id, 'update', Number(copy.last_modified));
+          }
           if (notePasswords.has(id)) notePasswords.set(copy.id, notePasswords.get(id)!);
-          state.markPendingMutation(copy.id, 'update', Number(copy.last_modified));
         }
+        if (disposed || generation !== outbox.generation || !auth.isLoggedIn) throw new Error('Note session changed');
         await persist();
+        if (disposed || generation !== outbox.generation || !auth.isLoggedIn) throw new Error('Note session changed');
         await outbox.discardChosenVersions(versions);
         records = records.filter(note => !(note.id in versions));
         for (const id of Object.keys(versions)) { state.clearPendingMutation(id); notePasswords.delete(id); dirtyViews.delete(id); }
