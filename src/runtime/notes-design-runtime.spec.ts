@@ -848,6 +848,115 @@ describe('Original design with existing Notes services', () => {
     runtime.dispose(); await start();
     expect(runtime.snapshot().notes.map((item: any) => item.title).sort()).toEqual(['Desktop draft', 'Mobile draft']);
   });
+  for (const restart of [false, true]) it('reuses the preserved draft when conflict resolution is retried after an outbox write failure; restart=' + restart, async () => {
+    signedIn(); await start(); await runtime.save([note()], []); await runtime.sync();
+    const original = runtime.snapshot().notes[0];
+    const keys = new CryptoKeyService(); await keys.importEAK(root);
+    remote.set(original.id, { ...remote.get(original.id),
+      title: packCipherBlob(await keys.encryptText('Desktop draft', original.id + '#title')),
+      text: packCipherBlob(await keys.encryptText('<p>Desktop content</p>', original.id)),
+      last_modified: original.baseVersion + 500, edit_session: 'desktop-other-session-111' });
+    await runtime.save([{ ...original, title: 'Mobile draft', html: '<p>Mobile content</p>' }], []);
+    await runtime.sync();
+    expect(runtime.snapshot().conflicts).toContain(original.id);
+    const write = disk.set;
+    let failOnce = true;
+    disk.set = async (key: string, value: any) => {
+      if (key === 'notes.sync.outbox.v1' && failOnce) { failOnce = false; throw Error('Synthetic interrupted outbox write'); }
+      return write(key, value);
+    };
+    await expectAsync(runtime.resolveConflicts()).toBeRejected();
+    const saved = JSON.parse(storage.get('notes'));
+    const preservedId = saved.find((item: any) => item.id !== original.id).id;
+    if (restart) { runtime.dispose(); await start(); }
+    await runtime.resolveConflicts();
+    for (let retry = 0; retry < 3; retry++) { await runtime.sync(); await runtime.resolveConflicts(); }
+    const result = runtime.snapshot().notes;
+    expect(result.length).toBe(2);
+    expect(result.filter((item: any) => item.title === 'Mobile draft').map((item: any) => item.id)).toEqual([preservedId]);
+    expect(result.find((item: any) => item.id === original.id).title).toBe('Desktop draft');
+    expect(remote.size).toBe(2);
+  });
+  it('does not re-conflict on delayed uploads already included in the preserved latest draft', async () => {
+    signedIn(); await start(); await runtime.save([note()], []); await runtime.sync();
+    const original = runtime.snapshot().notes[0];
+    const keys = new CryptoKeyService(); await keys.importEAK(root);
+    remote.set(original.id, { ...remote.get(original.id),
+      title: packCipherBlob(await keys.encryptText('Desktop draft', original.id + '#title')),
+      text: packCipherBlob(await keys.encryptText('<p>Desktop content</p>', original.id)),
+      last_modified: original.baseVersion + 500, edit_session: 'desktop-other-session-111' });
+    await runtime.save([{ ...original, title: 'First mobile draft' }], []); await runtime.sync();
+    expect(runtime.snapshot().conflicts).toContain(original.id);
+    const online = spyOnProperty(navigator, 'onLine', 'get').and.returnValue(false);
+    await runtime.save([{ ...runtime.snapshot().notes[0], title: 'Latest mobile draft', html: '<p>Latest mobile content</p>' }], []);
+    const queued = storage.get('notes.sync.outbox.v1');
+    const delayed = queued.find((op: any) => !op.conflict && op.payload.notes.some((n: any) => n.id === original.id));
+    expect(delayed).toBeDefined();
+    delayed.nextAt = Date.now() + 300000;
+    await disk.set('notes.sync.outbox.v1', queued);
+    online.and.returnValue(true);
+    await runtime.resolveConflicts();
+    const remaining = storage.get('notes.sync.outbox.v1') || [];
+    expect(remaining.some((op: any) => op.payload.notes.some((n: any) => n.id === original.id))).toBeFalse();
+    for (const op of remaining) op.nextAt = 0;
+    await disk.set('notes.sync.outbox.v1', remaining);
+    await runtime.sync();
+    expect(runtime.snapshot().conflicts).toEqual([]);
+    await runtime.resolveConflicts();
+    expect(runtime.snapshot().notes.length).toBe(2);
+    expect(runtime.snapshot().notes.filter((n: any) => n.title === 'Latest mobile draft').length).toBe(1);
+    expect(runtime.snapshot().notes.filter((n: any) => n.title === 'Desktop draft').length).toBe(1);
+    expect(remote.size).toBe(2);
+  });
+  for (const differentFavorite of [false, true]) it('compares the decrypted draft and flags before preserving a newer server version; favorite differs=' + differentFavorite, async () => {
+    signedIn(); await start(); await runtime.save([note()], []); await runtime.sync();
+    const original = runtime.snapshot().notes[0];
+    const online = spyOnProperty(navigator, 'onLine', 'get').and.returnValue(false);
+    await runtime.save([{ ...original, title: 'Same saved draft', html: '<p>Same content</p>' }], []);
+    const queued = storage.get('notes.sync.outbox.v1');
+    const submitted = queued.flatMap((op: any) => op.payload.notes).find((n: any) => n.id === original.id);
+    remote.set(original.id, { ...submitted, favorite: differentFavorite, last_modified: submitted.last_modified + 500, edit_session: 'desktop-other-session-111' });
+    online.and.returnValue(true); await runtime.sync();
+    expect(runtime.snapshot().conflicts).toContain(original.id);
+    await runtime.resolveConflicts();
+    expect(runtime.snapshot().notes.length).toBe(differentFavorite ? 2 : 1);
+    expect(runtime.snapshot().notes.find((n: any) => n.id === original.id).title).toBe('Same saved draft');
+    expect(remote.size).toBe(differentFavorite ? 2 : 1);
+    if (differentFavorite) expect(runtime.snapshot().notes.map((n: any) => n.star).sort()).toEqual([false,true]);
+  });
+  it('keeps independently edited preserved copies instead of replacing their content on retry', async () => {
+    signedIn(); await start(); await runtime.save([note()], []); await runtime.sync();
+    const original = runtime.snapshot().notes[0];
+    const keys = new CryptoKeyService(); await keys.importEAK(root);
+    remote.set(original.id, { ...remote.get(original.id), title: packCipherBlob(await keys.encryptText('Desktop draft', original.id + '#title')),
+      last_modified: original.baseVersion + 500, edit_session: 'desktop-other-session-111' });
+    await runtime.save([{ ...original, title: 'Mobile draft' }], []); await runtime.sync();
+    const write = disk.set; let failOnce = true;
+    disk.set = async (key: string, value: any) => {
+      if (key === 'notes.sync.outbox.v1' && failOnce) { failOnce = false; throw Error('Synthetic interrupted outbox write'); }
+      return write(key, value);
+    };
+    await expectAsync(runtime.resolveConflicts()).toBeRejected();
+    const saved = JSON.parse(storage.get('notes'));
+    const copy = saved.find((n: any) => n.id !== original.id);
+    copy.title = 'Separately edited copy';
+    await disk.set('notes', JSON.stringify(saved)); runtime.dispose(); await start();
+    await runtime.resolveConflicts();
+    expect(runtime.snapshot().notes.map((n: any) => n.title).sort()).toEqual(['Desktop draft','Mobile draft','Separately edited copy']);
+    expect(runtime.snapshot().notes.find((n: any) => n.id === copy.id).title).toBe('Separately edited copy');
+  });
+  it('retains the queue if it contains a newer draft than the locally selected version', async () => {
+    signedIn(); await start(); await runtime.save([note()], []); await runtime.sync();
+    const original = runtime.snapshot().notes[0];
+    await runtime.save([{ ...original, title: 'Mobile draft' }], []);
+    const queued = storage.get('notes.sync.outbox.v1');
+    queued[0].conflict = true; queued[0].payload.notes[0].last_modified += 100;
+    await disk.set('notes.sync.outbox.v1', queued);
+    await expectAsync(runtime.resolveConflicts()).toBeRejectedWithError('conflictNoteChanged');
+    expect(storage.get('notes.sync.outbox.v1')).toEqual(queued);
+    expect(runtime.snapshot().notes.length).toBe(1);
+    expect(runtime.snapshot().notes[0].title).toBe('Mobile draft');
+  });
   it('uses real password encryption for note locks', async () => {
     await start(); const view = note(); await runtime.save([view], []);
     await runtime.protectNote(view.id, 'six-six'); await runtime.save([{ ...view, locked: true }], []);

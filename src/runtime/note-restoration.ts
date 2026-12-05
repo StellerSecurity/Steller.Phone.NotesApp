@@ -1,7 +1,7 @@
 import { NoteV1 } from '../app/models/NoteV1';
 
 export interface RestoreSource { id: string; version: number; }
-export type LocalNote = NoteV1 & { sync_pending?: boolean; restore_sources?: RestoreSource[] };
+export type LocalNote = NoteV1 & { sync_pending?: boolean; restore_sources?: RestoreSource[]; conflict_origin?: RestoreSource };
 export interface RestoreObservation { version: number; deleted: boolean; matches: boolean; stub: boolean; }
 
 export function restoreSourceIds(notes: LocalNote[]): Set<string> {
