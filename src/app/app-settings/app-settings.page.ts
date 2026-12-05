@@ -37,7 +37,7 @@ export class AppSettingsPage implements AfterViewInit {
   public allTranslations: any = {};
   public appLockTimeoutMinutes = 60;
   public readonly appLockTimeoutOptions = [1, 5, 15, 30, 60, 120];
-  public screenshotProtectionEnabled = true;
+  public screenshotProtectionEnabled = false;
   public hapticsEnabled = true;
   public appWipeAfterDays = 0;
   public readonly appWipeAfterDaysOptions = [0, 7, 14, 28, 30, 60, 90];

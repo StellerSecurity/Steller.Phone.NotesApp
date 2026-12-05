@@ -1,0 +1,4 @@
+"NSFaceIDUsageDescription" = "Usa Face ID para desbloquear la pantalla de Notes en este dispositivo.";
+"NSCameraUsageDescription" = "Permite el acceso a la cámara para adjuntar imágenes a las notas.";
+"NSPhotoLibraryUsageDescription" = "Permite el acceso a las fotos para adjuntar imágenes a las notas.";
+"NSPhotoLibraryAddUsageDescription" = "Permite guardar imágenes en tus fotos cuando lo elijas.";

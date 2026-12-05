@@ -1,0 +1,4 @@
+"NSFaceIDUsageDescription" = "Bruk Face ID for å låse opp Notes-skjermen på denne enheten.";
+"NSCameraUsageDescription" = "Tillat kameratilgang for å legge ved bilder i notater.";
+"NSPhotoLibraryUsageDescription" = "Tillat tilgang til bilder for å legge ved bilder i notater.";
+"NSPhotoLibraryAddUsageDescription" = "Tillat lagring av bilder i bildebiblioteket når du velger det.";

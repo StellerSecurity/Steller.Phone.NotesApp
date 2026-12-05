@@ -1,0 +1,4 @@
+"NSFaceIDUsageDescription" = "Verwende Face ID, um den Notes-Bildschirm auf diesem Gerät zu entsperren.";
+"NSCameraUsageDescription" = "Erlaube den Kamerazugriff, um Bilder an Notizen anzuhängen.";
+"NSPhotoLibraryUsageDescription" = "Erlaube den Zugriff auf Fotos, um Bilder an Notizen anzuhängen.";
+"NSPhotoLibraryAddUsageDescription" = "Erlaube das Speichern von Bildern in deiner Fotomediathek, wenn du es auswählst.";

@@ -1,0 +1,19 @@
+<?xml version='1.0' encoding='utf-8'?>
+<resources>
+    <string name="recovery_label">Recuperación de Notes</string>
+    <string name="recovery_close">✕</string>
+    <string name="recovery_close_description">Cerrar la recuperación sin exportar</string>
+    <string name="recovery_title">Recupera tus notas locales</string>
+    <string name="recovery_intro">Guarda una copia cifrada de los datos locales de esta app para recibir ayuda con la recuperación. Tus archivos originales no se moverán, restablecerán ni sobrescribirán. No necesitas una cuenta y no se sube nada automáticamente.</string>
+    <string name="recovery_password_notice">La copia se cifra para Stellar Support. El equipo de soporte puede descifrar el paquete exportado y examinar sus archivos. Las notas protegidas con tu contraseña anterior de la app siguen protegidas; esta herramienta no puede eludirla. No introduzcas ni envíes tu contraseña de Stellar ID.</string>
+    <string name="recovery_disclosure">Entiendo que la copia puede contener notas privadas, carpetas, ajustes e información de inicio de sesión, y que Stellar Support puede examinarla.</string>
+    <string name="recovery_consent">Acepto crear una copia cifrada para la recuperación. Yo elijo dónde guardarla y si la comparto con Stellar Support.</string>
+    <string name="recovery_export">Guardar copia cifrada de recuperación</string>
+    <string name="recovery_ready">Los datos originales permanecen en este teléfono. Después de guardar la copia, compártela solo a través de un canal de soporte de confianza.</string>
+    <string name="recovery_preparing">Preparando y comprobando la copia cifrada…</string>
+    <string name="recovery_saving">Guardando la copia cifrada de recuperación…</string>
+    <string name="recovery_saved">Copia de recuperación guardada. Los datos originales no han cambiado. No se ha subido nada. Ahora puedes compartir el archivo guardado con Stellar Support.</string>
+    <string name="recovery_failed">No se pudo preparar la copia de recuperación. No se ha modificado ningún archivo original. Cierra las demás ventanas de Notes e inténtalo de nuevo o contacta con soporte.</string>
+    <string name="recovery_cancelled">Exportación cancelada. No se ha modificado ningún archivo original.</string>
+    <string name="recovery_save_failed">No se completó el guardado. El destino elegido puede contener un archivo incompleto; no lo envíes. No se ha modificado ningún archivo original. Inténtalo de nuevo.</string>
+</resources>

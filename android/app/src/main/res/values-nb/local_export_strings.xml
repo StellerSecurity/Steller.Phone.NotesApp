@@ -1,0 +1,28 @@
+<?xml version='1.0' encoding='utf-8'?>
+<resources>
+  <string name="local_export_close">Lukk lokal eksport</string>
+  <string name="local_export_contents">I filen din</string>
+  <string name="local_export_notes">Notater</string>
+  <string name="local_export_folders">Mapper</string>
+  <string name="local_export_privacy_title">Hold filen privat</string>
+  <string name="local_export_locked_notes">Låste notater forblir kryptert og krever fortsatt sin egen kode.</string>
+  <string name="local_export_save">Velg plassering</string>
+  <string name="local_export_ready">De opprinnelige notatene blir i appen.</string>
+  <string name="local_export_saving">Lagrer…</string>
+  <string name="local_export_done">Ferdig</string>
+  <string name="local_export_saved">Filen er lagret lokalt. Notatene dine er uendret.</string>
+  <string name="local_export_failed">Filen kunne ikke lagres. Plasseringen kan inneholde en ufullstendig fil. Notatene dine er uendret. Lukk skjermen og prøv igjen.</string>
+  <string name="local_export_auth_title">Bekreft telefonkoden</string>
+  <string name="local_export_auth_copy">Skriv inn enhetens PIN-kode, mønster eller passord for å eksportere notatene.</string>
+  <string name="local_export_set_code">Konfigurer PIN-kode, mønster eller passord i telefoninnstillingene før eksport.</string>
+  <string name="local_export_android_required">Android 11 eller nyere kreves for å bekrefte handlingen bare med telefonkoden.</string>
+  <string name="local_export_auth_failed">Telefonkoden kunne ikke bekreftes. Lukk skjermen og prøv igjen.</string>
+  <string name="local_export_expired">Eksportøkten er utløpt. Lukk skjermen og start på nytt.</string>
+  <string name="local_export_warning_confirm">Jeg forstår – fortsett</string>
+  <string name="local_export_warning_cancel">Avbryt</string>
+  <string name="backup_export_title">Kryptert sikkerhetskopi</string>
+  <string name="backup_export_intro">Lagre krypterte notater og mapper. Oppbevar den separate 30-sifrede koden trygt.</string>
+  <string name="backup_export_privacy">Hele sikkerhetskopifilen er kryptert. Oppbevar den 30-sifrede koden separat. Uten den kan sikkerhetskopien ikke gjenopprettes.</string>
+  <string name="backup_export_warning_title">Lagre kryptert sikkerhetskopi?</string>
+  <string name="backup_export_warning_copy">Du trenger både filen og den separate 30-sifrede koden for å gjenopprette notatene. Stellar kan ikke gjenopprette en mistet kode. Oppbevar koden separat, og del bare med personer du stoler på. De opprinnelige notatene blir i appen.</string>
+</resources>

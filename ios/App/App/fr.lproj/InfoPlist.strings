@@ -1,0 +1,4 @@
+"NSFaceIDUsageDescription" = "Utilisez Face ID pour déverrouiller l’écran Notes sur cet appareil.";
+"NSCameraUsageDescription" = "Autorisez l’accès à l’appareil photo pour joindre des images aux notes.";
+"NSPhotoLibraryUsageDescription" = "Autorisez l’accès aux photos pour joindre des images aux notes.";
+"NSPhotoLibraryAddUsageDescription" = "Autorisez l’enregistrement d’images dans vos photos lorsque vous le choisissez.";

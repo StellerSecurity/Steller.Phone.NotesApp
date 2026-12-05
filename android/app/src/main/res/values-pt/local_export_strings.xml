@@ -1,0 +1,28 @@
+<?xml version='1.0' encoding='utf-8'?>
+<resources>
+  <string name="local_export_close">Fechar exportação local</string>
+  <string name="local_export_contents">No seu arquivo</string>
+  <string name="local_export_notes">Notas</string>
+  <string name="local_export_folders">Pastas</string>
+  <string name="local_export_privacy_title">Mantenha seu arquivo privado</string>
+  <string name="local_export_locked_notes">Notas bloqueadas continuam criptografadas e precisam do próprio código.</string>
+  <string name="local_export_save">Escolher local</string>
+  <string name="local_export_ready">Suas notas originais ficam no app.</string>
+  <string name="local_export_saving">Salvando…</string>
+  <string name="local_export_done">Concluído</string>
+  <string name="local_export_saved">Arquivo salvo localmente. Suas notas não foram alteradas.</string>
+  <string name="local_export_failed">Não foi possível salvar o arquivo. O destino pode conter um arquivo incompleto. Suas notas não foram alteradas. Feche esta tela e tente novamente.</string>
+  <string name="local_export_auth_title">Confirme o código do telefone</string>
+  <string name="local_export_auth_copy">Digite o PIN, padrão ou senha do dispositivo para exportar suas notas.</string>
+  <string name="local_export_set_code">Configure um PIN, padrão ou senha nas configurações do telefone antes de exportar.</string>
+  <string name="local_export_android_required">É necessário Android 11 ou mais recente para confirmar esta ação apenas com o código do telefone.</string>
+  <string name="local_export_auth_failed">Não foi possível verificar o código do telefone. Feche esta tela e tente novamente.</string>
+  <string name="local_export_expired">A sessão de exportação expirou. Feche esta tela e comece novamente.</string>
+  <string name="local_export_warning_confirm">Entendi — continuar</string>
+  <string name="local_export_warning_cancel">Cancelar</string>
+  <string name="backup_export_title">Backup criptografado</string>
+  <string name="backup_export_intro">Salve suas notas e pastas criptografadas. Guarde em segurança o código separado de 30 dígitos.</string>
+  <string name="backup_export_privacy">Todo o arquivo de backup é criptografado. Guarde o código de 30 dígitos separadamente; sem ele não é possível restaurar o backup.</string>
+  <string name="backup_export_warning_title">Salvar backup criptografado?</string>
+  <string name="backup_export_warning_copy">Você precisa deste arquivo e do código separado de 30 dígitos para restaurar suas notas. A Stellar não pode recuperar um código perdido. Guarde o código separado e compartilhe ambos apenas com pessoas de confiança. Suas notas originais ficam no app.</string>
+</resources>

@@ -108,6 +108,27 @@ export class NotesApiV1Service {
   // --------------------------------------------------
   // PUBLIC: upload
   // --------------------------------------------------
+  /** Recover an authenticated local outbox draft without contacting the server. */
+  async openQueuedDraft(note: NoteV1): Promise<NoteV1> {
+    const folderId = this.normalizeFolderId(note.folder_id);
+    const folder = note.folder
+      ? this.isCipherBlobString(note.folder)
+        ? await this.crypto.decryptText(unpackCipherBlob(note.folder), `${folderId ?? note.id + '#folder'}#folder-name`)
+        : note.folder
+      : '';
+    const opened = { ...normalizeNoteSyncFlags(note), folder_id: folderId, folder,
+      title: note.title ? await this.crypto.decryptText(unpackCipherBlob(note.title), note.id + '#title') : '',
+      text: await this.crypto.decryptText(unpackCipherBlob(note.text), note.id) };
+    if (note.checksum_hmac) {
+      const checksum = await this.crypto.noteChecksum(JSON.stringify([
+        opened.id, opened.last_modified, opened.text, opened.title, !!opened.protected, !!opened.favorite,
+        !!opened.pinned, !!opened.deleted, !!opened.auto_wipe, folderId, folder
+      ]));
+      if (checksum !== note.checksum_hmac) throw new Error('Queued draft integrity check failed');
+    }
+    return opened;
+  }
+
   async upload(
     sinceMs: number,
     notes: ReadonlyArray<NoteV1>,

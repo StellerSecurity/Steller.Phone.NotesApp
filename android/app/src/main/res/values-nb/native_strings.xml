@@ -1,0 +1,11 @@
+<?xml version='1.0' encoding='utf-8'?>
+<resources>
+  <string name="biometric_lock_title">Lås opp Stellar Notes</string>
+  <string name="biometric_lock_message">Lås opp for å se notatene dine.</string>
+  <string name="biometric_lock_unlock">Lås opp med biometri</string>
+  <string name="biometric_lock_passcode">Bruk enhetskode</string>
+  <string name="biometric_lock_prompt">Bekreft identiteten din for å åpne Notes.</string>
+  <string name="biometric_lock_retry">Ikke gjenkjent. Prøv igjen.</string>
+  <string name="biometric_lock_cancelled">Opplåsing avbrutt. Notatene dine er fortsatt skjult.</string>
+  <string name="biometric_lock_device_setup">Konfigurer skjermlås i Android-innstillingene og prøv igjen.</string>
+</resources>

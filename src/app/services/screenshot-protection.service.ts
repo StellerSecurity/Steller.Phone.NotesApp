@@ -15,7 +15,7 @@ export class ScreenshotProtectionService {
   async isEnabled(): Promise<boolean> {
     if (Capacitor.getPlatform() === 'android') return (await screenProtection.screenProtectionStatus()).enabled;
     const { value } = await Preferences.get({ key: this.SCREENSHOT_PROTECTION_KEY });
-    return value !== 'false';
+    return value === 'true';
   }
 
   async setEnabled(enabled: boolean): Promise<void> {

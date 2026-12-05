@@ -79,8 +79,8 @@ public final class LocalNotesExportActivity extends Activity {
     private void gap(LinearLayout parent, int size) { View gap = new View(this); parent.addView(gap, new LinearLayout.LayoutParams(1, dp(size))); }
     private void privacy() {
         Object value = getSharedPreferences("CapacitorStorage", MODE_PRIVATE).getAll().get("screenshot_protection_enabled");
-        if (Boolean.FALSE.equals(value) || "false".equals(value)) getWindow().clearFlags(WindowManager.LayoutParams.FLAG_SECURE);
-        else getWindow().addFlags(WindowManager.LayoutParams.FLAG_SECURE);
+        if (Boolean.TRUE.equals(value) || "true".equals(value)) getWindow().addFlags(WindowManager.LayoutParams.FLAG_SECURE);
+        else getWindow().clearFlags(WindowManager.LayoutParams.FLAG_SECURE);
     }
     @Override public void onCreate(Bundle state) {
         super.onCreate(state);

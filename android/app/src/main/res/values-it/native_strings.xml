@@ -1,0 +1,11 @@
+<?xml version='1.0' encoding='utf-8'?>
+<resources>
+  <string name="biometric_lock_title">Sblocca Stellar Notes</string>
+  <string name="biometric_lock_message">Sblocca per vedere le tue note.</string>
+  <string name="biometric_lock_unlock">Sblocca con biometria</string>
+  <string name="biometric_lock_passcode">Usa codice del dispositivo</string>
+  <string name="biometric_lock_prompt">Conferma la tua identità per aprire Notes.</string>
+  <string name="biometric_lock_retry">Non riconosciuto. Riprova.</string>
+  <string name="biometric_lock_cancelled">Sblocco annullato. Le note restano nascoste.</string>
+  <string name="biometric_lock_device_setup">Configura un blocco schermo nelle impostazioni Android e riprova.</string>
+</resources>
