@@ -40,10 +40,12 @@ describe('Notes realtime renewal', () => {
   });
   it('does not renegotiate a healthy connection on duplicate foreground or online events', fakeAsync(() => {
     service.init(); flushMicrotasks(); expect(http.post).toHaveBeenCalledTimes(1);
+    expect(service.isConnected).toBeFalse();
     sockets[0].readyState = 1; sockets[0].onopen(); flushMicrotasks();
+    expect(service.isConnected).toBeTrue();
     for (let i = 0; i < 4; i++) { document.dispatchEvent(new Event('visibilitychange')); window.dispatchEvent(new Event('online')); }
     flushMicrotasks(); expect(http.post).toHaveBeenCalledTimes(1); expect(sockets.length).toBe(1);
-    service.dispose();
+    service.dispose(); expect(service.isConnected).toBeFalse();
   }));
   it('does not duplicate a negotiation while its HTTP response is pending', fakeAsync(() => {
     const response = new Subject(); http.post.and.returnValue(response);

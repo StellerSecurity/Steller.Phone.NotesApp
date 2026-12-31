@@ -16,17 +16,57 @@ import com.getcapacitor.Plugin;
 import com.getcapacitor.PluginCall;
 import com.getcapacitor.PluginMethod;
 import com.getcapacitor.annotation.CapacitorPlugin;
+import com.whitestein.securestorage.PasswordStorageHelper;
 
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
 
 @CapacitorPlugin(name = "BackgroundNotesSync")
 public class BackgroundNotesSyncPlugin extends Plugin {
     private static final String PERIODIC_WORK = "stellar-notes-background-sync-periodic";
     private static final String IMMEDIATE_WORK = "stellar-notes-background-sync-immediate";
+    private static final ExecutorService IDENTITY = Executors.newSingleThreadExecutor();
+
+    @PluginMethod
+    public void ensureIdentitySession(PluginCall call) {
+        String endpoint = call.getString("refreshUrl");
+        IDENTITY.execute(() -> {
+            try {
+                if (endpoint != null) NativeIdentitySession.configure(getContext(), endpoint);
+                String token = NativeIdentitySession.ensure(getContext());
+                JSObject result = new JSObject();
+                result.put("token", token == null ? org.json.JSONObject.NULL : token);
+                call.resolve(result);
+            } catch (Exception ignored) { call.reject("Identity session unavailable"); }
+        });
+    }
+
+    @PluginMethod
+    public void suspendIdentityRenewal(PluginCall call) {
+        NativeIdentitySession.suspend(); call.resolve();
+    }
+
+    @PluginMethod
+    public void resumeIdentityRenewal(PluginCall call) {
+        NativeIdentitySession.resume(); call.resolve();
+    }
 
     @Override
     public void load() {
         schedulePeriodic(getContext());
+    }
+
+    @Override
+    protected void handleOnStop() {
+        // Incoming edits matter even when this phone has nothing to upload.
+        // Keep the periodic fallback and request one pull after leaving the app.
+        try {
+            byte[] token = new PasswordStorageHelper(getContext()).getData("ssToken");
+            if (token != null && token.length > 0) scheduleImmediate(getContext());
+        } catch (Exception ignored) {
+            // The periodic worker will retry if secure storage is unavailable.
+        }
     }
 
     @PluginMethod
@@ -79,6 +119,21 @@ public class BackgroundNotesSyncPlugin extends Plugin {
         JSObject result = new JSObject();
         result.put("responses", BackgroundNotesSyncStore.consumeDownloaded(getContext()));
         call.resolve(result);
+    }
+
+    @PluginMethod
+    public void peekDownloaded(PluginCall call) {
+        try { call.resolve(JSObject.fromJSONObject(BackgroundNotesSyncStore.peekDownloaded(getContext()))); }
+        catch (Exception ignored) { call.reject("Unable to read background downloads"); }
+    }
+
+    @PluginMethod
+    public void acknowledgeDownloaded(PluginCall call) {
+        try {
+            JSObject result = new JSObject();
+            result.put("acknowledged", BackgroundNotesSyncStore.acknowledgeDownloaded(getContext(), call.getString("receipt")));
+            call.resolve(result);
+        } catch (Exception ignored) { call.reject("Unable to acknowledge background downloads"); }
     }
 
     @PluginMethod

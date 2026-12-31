@@ -123,6 +123,11 @@ describe('Shipping Notes UI with the actual runtime and Quill', () => {
     const saved=win.__notesQA.exportPayloads[0];expect(saved.format).toBe('stellar-encrypted-local-export');expect(saved.backup.kdf).toBe('argon2id13');
     expect(JSON.stringify(saved)).not.toContain('Release QA');expect(JSON.stringify(saved)).not.toContain('Last line');expect(JSON.stringify(saved)).not.toContain(code);
     expect(doc.querySelector('[data-backup-secret]')?.textContent || '').toBe('');expect(win.__notesQA.runtime.snapshot().notes[0].html).toContain('Last line');
+    const wrongCode=(code[0]==='0'?'1':'0')+code.slice(1);
+    const original=JSON.stringify(win.__notesQA.runtime.snapshot().notes);
+    const error=await win.__notesQA.runtime.inspectBackup(JSON.stringify(saved.backup),wrongCode).then(()=>'',(e:any)=>e.message);
+    expect(error).toBe('backupUnlockFailed');
+    expect(JSON.stringify(win.__notesQA.runtime.snapshot().notes)).toBe(original);
     const before=win.__notesQA.runtime.snapshot().notes[0];click('[data-action="import-backup"]');
     const transfer=new win.DataTransfer();transfer.items.add(new win.File([JSON.stringify(saved.backup)],'synthetic.stellarbackup',{type:'application/octet-stream'}));
     (get('#backup-import input[type=file]') as HTMLInputElement).files=transfer.files;

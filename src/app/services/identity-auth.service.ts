@@ -6,6 +6,8 @@ import { IdentitySession, LegacyKeyVerifier, StellarIdClient } from '../utils/st
 import { SecureStorageService } from './secure-storage.service';
 import { CryptoKeyService } from './crypto-key.service';
 import { IdentityRenewal } from '../utils/identity-renewal';
+import { nativeIdentitySession, suspendNativeIdentity, resumeNativeIdentity } from '../utils/native-identity-renewal';
+import { sessionToken } from '../utils/session-token';
 
 @Injectable({ providedIn: 'root' })
 export class IdentityAuthService {
@@ -13,12 +15,16 @@ export class IdentityAuthService {
   private recoveryCode: string | null = null;
 
   private renewal: IdentityRenewal;
+  useNativeRenewal = true;
   constructor(private http: HttpClient, private secure: SecureStorageService, private keys: CryptoKeyService) {
     this.renewal = new IdentityRenewal(secure, (refreshToken, requestId) => firstValueFrom(
       this.http.post<any>(environment.baseUrl + 'api/v2/auth/refresh', { refreshToken, requestId }).pipe(timeout(15000))));
   }
 
-  ensureSession(): Promise<string | null> { return this.renewal.ensure(); }
+  ensureSession(): Promise<string | null> {
+    return this.useNativeRenewal
+      ? nativeIdentitySession(environment.baseUrl + 'api/v2/auth/refresh', () => this.renewal.ensure(), () => sessionToken(this.secure)) : this.renewal.ensure();
+  }
 
   private async client(): Promise<StellarIdClient> {
     if (!this.clientPromise) {
@@ -107,14 +113,17 @@ export class IdentityAuthService {
   }
 
   async rememberSession(session: IdentitySession): Promise<void> {
+    if (this.useNativeRenewal) await suspendNativeIdentity();
     await this.renewal.invalidate();
     await this.secure.setItem('ssIdentitySession', JSON.stringify({ accountId: session.accountId, email: session.email, tokenId: session.token.split('|')[0],
       expiresAt: session.expiresAt, keyEnvelope: session.keyEnvelope,
       ...(session.refreshToken ? {refreshToken: session.refreshToken, refreshExpiresAt: session.refreshExpiresAt} : {}) }));
     await this.secure.setItem('ssAuthVersion', '2');
+    if (this.useNativeRenewal) await resumeNativeIdentity();
   }
 
   async clearSession(): Promise<void> {
+    if (this.useNativeRenewal) await suspendNativeIdentity();
     await this.renewal.invalidate();
     this.recoveryCode = null;
     await this.secure.removeItem('ssIdentitySession');
@@ -165,6 +174,7 @@ export class IdentityAuthService {
   }
 
   async logout(): Promise<void> {
+    if (this.useNativeRenewal) await suspendNativeIdentity();
     await this.renewal.invalidate();
     const raw = await this.secure.getItem('ssIdentitySession');
     const refreshToken = raw ? JSON.parse(raw).refreshToken : null;

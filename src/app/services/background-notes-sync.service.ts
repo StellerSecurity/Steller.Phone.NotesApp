@@ -34,6 +34,25 @@ export class BackgroundNotesSyncService {
     }
   }
 
+  async readDownloaded(durableOnly = false): Promise<{responses: Array<Record<string, any>>; receipt?: string}> {
+    if (Capacitor.getPlatform() === 'android') {
+      try {
+        return await (NativeBackgroundNotesSync as any).peekDownloaded();
+      } catch (error: any) {
+        if (error?.code !== 'UNIMPLEMENTED') throw error;
+      }
+    }
+    // Older native bridges clear on read. Keep their existing online behavior,
+    // but do not use that destructive path for the new offline startup merge.
+    if (durableOnly) return {responses: []};
+    return {responses: await this.consumeDownloaded()};
+  }
+
+  async acknowledgeDownloaded(receipt?: string): Promise<void> {
+    if (!receipt || Capacitor.getPlatform() !== 'android') return;
+    await (NativeBackgroundNotesSync as any).acknowledgeDownloaded({receipt});
+  }
+
   async clearDownloaded(): Promise<void> {
     if (!Capacitor.isNativePlatform()) return;
     try {

@@ -51,6 +51,9 @@ export class RealtimeNotesService {
   private retryAt = 0;
   private connectingGeneration?: number;
   constructor(private http: HttpClient, private auth: AuthService, private secure: SecureStorageService) {}
+  get isConnected(): boolean {
+    return this.started && this.auth.isLoggedIn && this.socket?.readyState === 1;
+  }
   init(): void {
     if (this.started) return;
     this.started = true;

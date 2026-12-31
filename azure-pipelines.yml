@@ -43,6 +43,9 @@ stages:
         npm run deps:install
       displayName: 'Prepare reviewed locked dependencies'
 
+    - script: sh plugins/background-notes-sync/android/tests/run.sh
+      displayName: 'Required native background sync regressions'
+
     - script: npm run test:mobile
       displayName: 'Required mobile unit and integration tests'
 

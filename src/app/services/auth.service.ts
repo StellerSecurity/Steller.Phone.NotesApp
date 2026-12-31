@@ -7,6 +7,7 @@ import { SecureStorageService } from './secure-storage.service';
 import { IdentityAuthService } from './identity-auth.service';
 import { IdentitySession } from '../utils/stellar-id-client';
 import { sessionToken } from '../utils/session-token';
+import { resumeNativeIdentity } from '../utils/native-identity-renewal';
 
 @Injectable({
   providedIn: 'root',
@@ -71,7 +72,20 @@ export class AuthService {
     try { if (await this.secureStorageService.getItem('ssAuthVersion') === '2') {
       const raw = await this.secureStorageService.getItem('ssIdentitySession');
       if (revision !== this.authStateRevision) return;
-      if (raw) this.expiryTimer = setTimeout(() => { void this.initializeAuthState(); }, 30000);
+      if (raw) {
+        // Sync still validates/renews on every request. This separate idle timer
+        // need only approach the renewal window, not reread secure storage every
+        // 30 seconds for an otherwise valid long-lived session.
+        let delay = 30000;
+        try {
+          const session = JSON.parse(raw);
+          if (token && !session.refreshRejected && session.tokenId === token.split('|')[0]) {
+            const untilRenewal = Date.parse(session.expiresAt) - Date.now() - 60000;
+            if (Number.isFinite(untilRenewal)) delay = Math.min(300000, Math.max(30000, untilRenewal));
+          }
+        } catch { /* Malformed or expired sessions retain the existing retry interval. */ }
+        this.expiryTimer = setTimeout(() => { void this.initializeAuthState(); }, delay);
+      }
     } } catch { if (revision === this.authStateRevision) this.expiryTimer = setTimeout(() => { void this.initializeAuthState(); }, 30000); }
   }
 
@@ -107,6 +121,7 @@ export class AuthService {
   async rememberLegacySession(): Promise<void> {
     await this.identity.clearSession();
     await this.secureStorageService.setItem('ssAuthVersion', '1');
+    if (this.identity.useNativeRenewal !== false) await resumeNativeIdentity();
   }
 
   loginMethod(email: string): Promise<'legacy' | 'opaque'> { return this.identity.method(email); }

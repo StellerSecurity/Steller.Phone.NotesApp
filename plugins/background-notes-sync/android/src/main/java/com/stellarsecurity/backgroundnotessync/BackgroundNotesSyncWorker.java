@@ -1,6 +1,7 @@
 package com.stellarsecurity.backgroundnotessync;
 
 import android.content.Context;
+import android.content.pm.ApplicationInfo;
 import android.content.SharedPreferences;
 import android.util.Log;
 
@@ -30,14 +31,18 @@ public class BackgroundNotesSyncWorker extends Worker {
     @NonNull
     @Override
     public Result doWork() {
+        // Read the queue after the preceding worker has saved its acknowledgements
+        // and retry deadlines. Never upload two snapshots of the same queue at once.
+        return BackgroundSyncExecution.run(this::isStopped, Result::success, this::syncOnce);
+    }
+
+    private Result syncOnce() {
         try {
-            byte[] tokenBytes = new PasswordStorageHelper(getApplicationContext()).getData("ssToken");
-            if (tokenBytes == null || tokenBytes.length == 0) {
-                recordPullResult("skipped_no_token", 0, 0, 0, 0);
-                Log.i(TAG, "Background pull skipped: user is not logged in");
-                return Result.success();
+            String token = NativeIdentitySession.ensure(getApplicationContext());
+            if (token == null || token.isEmpty()) {
+                recordPullResult("skipped_session_unavailable", 0, 0, 0, 0);
+                return NativeIdentitySession.retryable(getApplicationContext()) ? retryLater() : Result.success();
             }
-            String token = new String(tokenBytes, StandardCharsets.UTF_8);
 
             SharedPreferences preferences = getApplicationContext().getSharedPreferences(
                 BackgroundNotesSyncStore.PREFS, Context.MODE_PRIVATE
@@ -66,7 +71,7 @@ public class BackgroundNotesSyncWorker extends Worker {
                 );
             }
             if (downloadUrl != null) {
-                pull(token, downloadUrl);
+                if (pull(token, downloadUrl)) return retryLater();
             } else {
                 recordPullResult("skipped_no_download_url", 0, 0, 0, 0);
                 Log.w(TAG, "Background pull skipped: download URL is not configured");
@@ -74,16 +79,28 @@ public class BackgroundNotesSyncWorker extends Worker {
             return Result.success();
         } catch (Exception error) {
             recordPullResult("worker_error_" + error.getClass().getSimpleName(), 0, 0, 0, 0);
-            Log.e(TAG, "Background sync worker failed", error);
-            return Result.retry();
+            Log.w(TAG, "Background sync worker failed: " + error.getClass().getSimpleName());
+            return retryLater();
         }
     }
 
-    private void pull(String token, String endpoint) {
+    private boolean accepts(String endpoint, String action) {
+        boolean debug = (getApplicationContext().getApplicationInfo().flags & ApplicationInfo.FLAG_DEBUGGABLE) != 0;
+        return BackgroundSyncEndpoint.accepts(endpoint, action, debug);
+    }
+
+    private Result retryLater() {
+        // After a bounded fast-retry cycle, keep the periodic fallback rather
+        // than growing WorkManager backoff for hours. Nothing in the outbox or
+        // inbox is removed by completing this scheduling attempt.
+        return BackgroundSyncRetryPolicy.fastRetry(getRunAttemptCount()) ? Result.retry() : Result.success();
+    }
+
+    /** True means a temporary failure which WorkManager should retry. */
+    private boolean pull(String token, String endpoint) {
         HttpURLConnection connection = null;
         try {
-            Log.i(TAG, "Background pull started");
-            if (!isCurrentToken(token)) return;
+            if (isStopped() || !accepts(endpoint, "download") || !isCurrentToken(token)) return false;
             String userMarker = tokenMarker(token);
             JSONObject knownNotes = BackgroundNotesSyncStore.prepareDownload(getApplicationContext(), userMarker);
 
@@ -95,6 +112,7 @@ public class BackgroundNotesSyncWorker extends Worker {
             body.put("limit", 1000);
             body.put("known_notes", knownNotes);
             connection = (HttpURLConnection) new URL(endpoint).openConnection();
+            connection.setInstanceFollowRedirects(false);
             connection.setRequestMethod("POST");
             connection.setConnectTimeout(10_000);
             connection.setReadTimeout(20_000);
@@ -109,7 +127,7 @@ public class BackgroundNotesSyncWorker extends Worker {
             if (status < 200 || status >= 300) {
                 recordPullResult("http_error", status, 0, 0, since);
                 Log.w(TAG, "Background pull returned HTTP " + status);
-                return;
+                return BackgroundSyncRetryPolicy.temporaryHttpFailure(status);
             }
             byte[] data;
             try (InputStream input = connection.getInputStream();
@@ -125,18 +143,18 @@ public class BackgroundNotesSyncWorker extends Worker {
             int noteCount = notes == null ? 0 : notes.length();
             int folderCount = folders == null ? 0 : folders.length();
             if (notes == null) throw new IllegalArgumentException("Missing notes array");
-            if (!isCurrentToken(token)
+            if (isStopped() || !isCurrentToken(token)
                 || !BackgroundNotesSyncStore.stageDownloaded(getApplicationContext(), response, userMarker)) {
                 recordPullResult("skipped_stale_session", status, 0, 0, since);
-                return;
+                return false;
             }
             long watermark = response.optLong("watermark", since);
             recordPullResult("success", status, noteCount, folderCount, watermark);
-            Log.i(TAG, "Background pull succeeded: notes=" + noteCount
-                + ", folders=" + folderCount + ", watermark=" + watermark);
+            return false;
         } catch (Exception error) {
             recordPullResult("network_error_" + error.getClass().getSimpleName(), 0, 0, 0, 0);
-            Log.e(TAG, "Background pull failed", error);
+            Log.w(TAG, "Background pull failed: " + error.getClass().getSimpleName());
+            return true;
         } finally {
             if (connection != null) connection.disconnect();
         }
@@ -163,7 +181,7 @@ public class BackgroundNotesSyncWorker extends Worker {
 
     private boolean isCurrentToken(String token) throws Exception {
         byte[] current = new PasswordStorageHelper(getApplicationContext()).getData("ssToken");
-        return current != null && token.equals(new String(current, StandardCharsets.UTF_8));
+        return NativeIdentitySession.allowed() && current != null && token.equals(new String(current, StandardCharsets.UTF_8));
     }
 
     private String tokenMarker(String token) throws Exception {
@@ -179,7 +197,9 @@ public class BackgroundNotesSyncWorker extends Worker {
             if (isStopped() || !isCurrentToken(token)) return false;
             boolean isDelete = "delete".equals(operation.optString("type"));
             JSONObject payload = operation.optJSONObject("payload");
-            if (payload == null) return true;
+            if (payload == null || (!isDelete && !"upload".equals(operation.optString("type")))) return false;
+            if (!accepts(isDelete ? syncPlanUrl : uploadUrl, isDelete ? "sync-plan" : "upload")) return false;
+            if (isDelete && (payload.optJSONArray("deleted_ids") == null || payload.optJSONArray("deleted_ids").length() == 0)) return false;
 
             JSONObject body = payload;
             String endpoint = uploadUrl;
@@ -193,6 +213,7 @@ public class BackgroundNotesSyncWorker extends Worker {
             }
 
             connection = (HttpURLConnection) new URL(endpoint).openConnection();
+            connection.setInstanceFollowRedirects(false);
             connection.setRequestMethod("POST");
             connection.setConnectTimeout(10_000);
             connection.setReadTimeout(15_000);
@@ -216,7 +237,7 @@ public class BackgroundNotesSyncWorker extends Worker {
                 // Legacy servers cannot confirm native uploads. Keep the operation;
                 // the foreground worker verifies it using the legacy download API.
                 JSONObject ack = new JSONObject(new String(output.toByteArray(), StandardCharsets.UTF_8));
-                return ack.optBoolean("note_ack_v1", false);
+                return Boolean.TRUE.equals(ack.opt("note_ack_v1"));
             }
         } catch (Exception ignored) {
             return false;

@@ -1,4 +1,4 @@
-import { resolveFolderReference } from '../utils/folder-reference';
+import { folderResolver } from '../utils/folder-reference';
 import { sessionToken } from '../utils/session-token';
 // services/notes-api-v1.service.ts — OFFLINE-FIRST (keeps your public methods)
 import { confirmUpload } from './upload-confirmation';
@@ -163,12 +163,13 @@ export class NotesApiV1Service {
     }
 
     // 2) Encrypt each note body + title + folder metadata via CryptoKeyService (MK in RAM)
+    const resolveFolder = folderResolver(normalizedFolders);
     const encryptedNotes: any[] = [];
     for (const rawNote of normalizeNoteSyncFlagsList(notes)) {
       const n = normalizeNoteSyncFlags(rawNote);
       const encText  = await this.crypto.encryptText(n.text  ?? '', n.id);
       const encTitle = await this.crypto.encryptText(n.title ?? '', n.id + '#title');
-      const { folder_id: normalizedFolderId, folder: normalizedFolderName } = resolveFolderReference((n as any).folder_id, n.folder, normalizedFolders);
+      const { folder_id: normalizedFolderId, folder: normalizedFolderName } = resolveFolder(n.folder_id, n.folder);
 
       encryptedNotes.push({
         ...n,
@@ -245,14 +246,18 @@ export class NotesApiV1Service {
   async download(
     sinceMs: number,
     limit = 1000,
-    knownNotes?: Record<string, number>
-  ): Promise<{ notes: NoteV1[]; folders: Folder[]; has_more?: boolean; watermark?: number }> {
+    knownNotes?: Record<string, number>,
+    localOnly = false
+  ): Promise<{ notes: NoteV1[]; folders: Folder[]; has_more?: boolean; watermark?: number; backgroundReceipt?: string; foregroundStatus?: 'success' | 'unauthorized' | 'unavailable' }> {
     const TOKEN = await sessionToken(this.secureStorageService);
     const headers = new HttpHeaders().set('Authorization', `Bearer ${TOKEN ?? ''}`);
 
-    const backgroundResponses = await this.backgroundSync.consumeDownloaded();
+    const batch = this.backgroundSync.readDownloaded
+      ? await this.backgroundSync.readDownloaded(localOnly) : {responses: await this.backgroundSync.consumeDownloaded()};
+    const backgroundResponses = batch.responses;
     let foregroundResponse: any = null;
-    if (navigator.onLine) {
+    let foregroundStatus: 'success' | 'unauthorized' | 'unavailable' = 'unavailable';
+    if (!localOnly && navigator.onLine) {
       foregroundResponse = await firstValueFrom(
         this.http.post<{ notes: NoteV1[]; folders?: Folder[]; has_more?: boolean; watermark?: number }>(
           `${this.base}download`,
@@ -267,9 +272,13 @@ export class NotesApiV1Service {
           exception: error?.error?.exception,
         }));
         // Native results were consumed above. A foreground failure must not discard them.
-        if (backgroundResponses.length > 0) return null;
+        if (backgroundResponses.length > 0) {
+          if (error?.status === 401) foregroundStatus = 'unauthorized';
+          return null;
+        }
         throw error;
       });
+      if (Array.isArray(foregroundResponse?.notes)) foregroundStatus = 'success';
       if (!environment.production) console.info('Notes download received', JSON.stringify({ notes: foregroundResponse?.notes?.length ?? 0 }));
     }
 
@@ -305,13 +314,14 @@ export class NotesApiV1Service {
       }
     }
 
+    const resolveFolder = folderResolver(decryptedFolders);
     const decryptedNotes: NoteV1[] = [];
     for (const rawNote of normalizeNoteSyncFlagsList<NoteV1>(response?.notes)) {
       const note = normalizeNoteSyncFlags(rawNote) as NoteV1;
       const noteFolderId = this.normalizeFolderId((note as any)?.folder_id);
       const resolvedFolderName = noteFolderId ? (folderNameById.get(noteFolderId) ?? '') : '';
       const decryptedFolderName = await this.decryptLegacyNoteFolder(note?.folder, noteFolderId ?? `${note.id}#folder`, resolvedFolderName);
-      const reference = resolveFolderReference(noteFolderId, decryptedFolderName || resolvedFolderName, decryptedFolders);
+      const reference = resolveFolder(noteFolderId, decryptedFolderName || resolvedFolderName);
 
       decryptedNotes.push({
         ...note,
@@ -323,9 +333,15 @@ export class NotesApiV1Service {
 
     return {
       ...response,
+      foregroundStatus,
       notes: decryptedNotes,
       folders: decryptedFolders,
+      ...(batch.receipt ? {backgroundReceipt: batch.receipt} : {}),
     };
+  }
+
+  async acknowledgeDownload(response: {backgroundReceipt?: string}): Promise<void> {
+    if (response.backgroundReceipt) await this.backgroundSync.acknowledgeDownloaded?.(response.backgroundReceipt);
   }
 
   private mergeDownloadResponses(responses: any[], sinceMs: number): any {
@@ -336,7 +352,9 @@ export class NotesApiV1Service {
           const id = typeof value?.id === 'string' ? value.id : '';
           if (!id) continue;
           const current = values.get(id);
-          if (!current || Number(value?.last_modified ?? 0) >= Number(current?.last_modified ?? 0)) {
+          const version = Number(value.last_modified ?? 0), previous = Number(current?.last_modified ?? 0);
+          // Match the native accumulator for out-of-order results, including ties.
+          if (!current || version > previous || (version === previous && (!current.deleted || value.deleted))) {
             values.set(id, value);
           }
         }

@@ -1,11 +1,12 @@
 import { firstValueFrom, of, throwError, Subject } from 'rxjs';
 import { createBrowserHttpClient, createRuntime } from './notes-design-runtime';
-import { validRealtimeGrant } from '../app/services/realtime-notes.service';
+import { RealtimeNotesService, validRealtimeGrant } from '../app/services/realtime-notes.service';
 import { CryptoKeyService } from '../app/services/crypto-key.service';
 import { packCipherBlob, unpackCipherBlob } from '@stellarsecurity/stellar-crypto';
 import { createVault, exportServerBundleFromHeader, extractPlainEAK } from '@stellarsecurity/stellar-crypto';
 import { IdentityAuthService } from '../app/services/identity-auth.service';
 import { AuthService } from '../app/services/auth.service';
+import { BackgroundNotesSyncService } from '../app/services/background-notes-sync.service';
 import { LocalAccountProfiles } from './local-account-profiles';
 import { CryptoService } from '../app/services/crypto.service';
 
@@ -85,6 +86,127 @@ describe('Original design with existing Notes services', () => {
     secure.set('ssIdentitySession', JSON.stringify({ accountId: '123', email: 'runtime@example.invalid', tokenId: '1',
       expiresAt, refreshToken: 'a'.repeat(32) + '.' + 'b'.repeat(43), refreshExpiresAt: new Date(Date.now() + 86400000).toISOString() }));
   }
+  it('repairs an interrupted rotation on startup without requiring a manual sync', async () => {
+    renewableSession(new Date(Date.now()+900000).toISOString());
+    const next='2|'+'b'.repeat(40),meta=JSON.parse(secure.get('ssIdentitySession')!);
+    secure.set('ssIdentitySession',JSON.stringify({...meta,tokenId:'2',accessToken:next,previousTokenId:'1'}));
+    storage.set('notes',JSON.stringify([{id:note().id,title:'Cached during rotation',text:'<p>Keep this</p>',last_modified:100,base_version:100}]));
+    await start(false,{waitForStartup:false});
+    await waitFor(()=>secure.get('ssToken')===next&&http.post.calls.allArgs().some((args:any[])=>args[0].endsWith('/download')));
+    expect(runtime.snapshot().notes[0].html).toBe('<p>Keep this</p>');
+    const download=http.post.calls.allArgs().find((args:any[])=>args[0].endsWith('/download'));
+    expect(download[2].headers.get('Authorization')).toBe('Bearer '+next);
+    expect(secure.get('ssEakB64')).toBe(root);
+  });
+  for (const failFirstWrite of [false, true]) it('saves prefetched encrypted changes offline before acknowledging: write failure=' + failFirstWrite, async () => {
+    renewableSession(new Date(Date.now() - 1000).toISOString());
+    spyOnProperty(navigator,'onLine','get').and.returnValue(false);
+    const keys=new CryptoKeyService(); await keys.importEAK(root);
+    const id=note().id, folderId=crypto.randomUUID();
+    const html='<p>From another device</p><p><br></p><p><br></p><p>Kept offline</p>';
+    const folder=packCipherBlob(await keys.encryptText('Background folder',folderId+'#folder-name'));
+    const remoteNote={id,title:packCipherBlob(await keys.encryptText('Background arrival',id+'#title')),
+      text:packCipherBlob(await keys.encryptText(html,id)),folder_id:folderId,folder,last_modified:Date.now(),base_version:0};
+    let pending=true, fail=failFirstWrite;
+    spyOn(BackgroundNotesSyncService.prototype,'readDownloaded').and.callFake(async()=>pending
+      ? {responses:[{notes:[remoteNote],folders:[{id:folderId,name:folder,last_modified:Date.now()}]}],receipt:'a'.repeat(64)} : {responses:[]});
+    const originalSet=disk.set;
+    disk.set=async(key:string,value:any)=>{if(key==='notes'&&fail){throw Error('synthetic disk failure');}return originalSet(key,value)};
+    const ack=spyOn(BackgroundNotesSyncService.prototype,'acknowledgeDownloaded').and.callFake(async receipt=>{
+      expect(receipt).toBe('a'.repeat(64));
+      expect(JSON.parse(storage.get('notes'))[0].text).toBe(html);
+      expect(JSON.parse(storage.get('folders'))[0].name).toBe('Background folder');
+      pending=false;
+    });
+    await start(false,{waitForStartup:false});
+    if(failFirstWrite){await expectAsync(runtime.sync()).toBeRejected();expect(ack).not.toHaveBeenCalled();expect(pending).toBeTrue();fail=false;}
+    await runtime.sync();
+    expect(ack).toHaveBeenCalled();expect(pending).toBeFalse();expect(http.post).not.toHaveBeenCalled();
+    expect(runtime.snapshot().notes[0].html).toBe(html);
+    expect(runtime.snapshot().notes[0].folder).toBe('Background folder');
+    runtime.dispose();await start();
+    expect(runtime.snapshot().notes[0].html).toBe(html);
+  });
+  it('reuses unchanged previews but preserves new content and intentional empty lines', async () => {
+    await start();
+    const html = '<p>First &amp; second</p><p><br></p><p><br></p><p>Last</p>';
+    await runtime.save([note('Original', html)], []);
+    const parser = spyOn(DOMParser.prototype, 'parseFromString').and.callThrough();
+    const first = runtime.snapshot();
+    const initialParses = parser.calls.count();
+    for (let i = 0; i < 10; i++) expect(runtime.snapshot()).toEqual(first);
+    expect(parser.calls.count()).toBe(initialParses);
+    expect(first.notes[0].html).toBe(html);
+    await runtime.save([{ ...first.notes[0], html: '<p>Changed</p><p><br></p>' }], []);
+    const changed = runtime.snapshot().notes[0];
+    expect(changed.body).toBe('Changed');
+    expect(changed.html).toBe('<p>Changed</p><p><br></p>');
+    runtime.dispose(); await start();
+    expect(runtime.snapshot().notes[0].html).toBe(changed.html);
+  });
+  it('leaves background ciphertext staged while app-locked and imports it only after offline unlock', async () => {
+    signedIn();await start();await runtime.save([note()],[]);await runtime.sync();
+    await runtime.setAppLock('background-app-code');await runtime.lockApp();
+    spyOnProperty(navigator,'onLine','get').and.returnValue(false);
+    const keys=new CryptoKeyService();await keys.importEAK(root);
+    const id=crypto.randomUUID(),html='<p>Available after unlocking</p><p><br></p>';
+    const read=spyOn(BackgroundNotesSyncService.prototype,'readDownloaded').and.resolveTo({receipt:'b'.repeat(64),responses:[{folders:[],notes:[{
+      id,last_modified:Date.now(),title:packCipherBlob(await keys.encryptText('Locked background arrival',id+'#title')),
+      text:packCipherBlob(await keys.encryptText(html,id))}]}]});
+    const ack=spyOn(BackgroundNotesSyncService.prototype,'acknowledgeDownloaded').and.resolveTo();
+    await runtime.sync();expect(read).not.toHaveBeenCalled();expect(ack).not.toHaveBeenCalled();
+    expect(runtime.snapshot().notes).toEqual([]);
+    await expectAsync(runtime.unlockApp('incorrect-code')).toBeRejectedWithError('wrongPassword');
+    expect(read).not.toHaveBeenCalled();
+    await runtime.unlockApp('background-app-code');await runtime.sync();
+    expect(runtime.snapshot().notes.find((n:any)=>n.id===id).html).toBe(html);
+    expect(ack).toHaveBeenCalledWith('b'.repeat(64));
+    expect(storage.get('notes')).not.toContain('Available after unlocking');
+  });
+  it('does not retain an unlocked note preview after locking', async () => {
+    await start(); await runtime.save([note()], []);
+    await runtime.protectNote(note().id, 'preview-password');
+    await runtime.save([{ ...note(), locked: true }], []);
+    expect(runtime.snapshot().notes[0].body).toBe('Private content');
+    runtime.lockNote(note().id);
+    expect(runtime.snapshot().notes[0].body).toBe('');
+    expect(runtime.snapshot().notes[0].html).toBe('');
+    runtime.unlockNote(note().id, 'preview-password');
+    expect(runtime.snapshot().notes[0].body).toBe('Private content');
+  });
+  it('reserves fast polling for retries, retains fallback polling, and pauses both while backgrounded', async () => {
+    signedIn();
+    spyOn(RealtimeNotesService.prototype, 'init').and.stub();
+    const connected = spyOnProperty(RealtimeNotesService.prototype, 'isConnected', 'get').and.returnValue(true);
+    const intervals = spyOn(window, 'setInterval').and.callThrough();
+    let appState: (state: { isActive: boolean }) => void = () => undefined;
+    await start(true, { appLifecycle: { addListener: async (_: string, listener: typeof appState) => {
+      appState = listener; return { remove() {} };
+    } } });
+    const retry = intervals.calls.allArgs().find(args => args[1] === 10000)![0] as () => void;
+    const fallback = intervals.calls.allArgs().find(args => args[1] === 30000)![0] as () => void;
+    const downloads = () => http.post.calls.allArgs().filter((args: any[]) => args[0].endsWith('/download')).length;
+    const initial = downloads();
+    retry(); await sleep(30);
+    expect(downloads()).toBe(initial);
+    fallback(); await waitFor(() => downloads() === initial + 1);
+    await waitFor(() => !runtime.snapshot().syncing);
+    http.post.and.returnValue(throwError(() => ({ status: 503 })));
+    await expectAsync(runtime.sync()).toBeRejected();
+    expect(runtime.snapshot().failure).toBe('syncFailed');
+    http.post.and.returnValue(of({ notes: [], folders: [] }));
+    const failed = downloads();
+    retry(); await waitFor(() => downloads() === failed + 1);
+    await waitFor(() => !runtime.snapshot().syncing);
+    expect(runtime.snapshot().failure).toBe('');
+    appState({ isActive: false }); retry(); fallback(); await sleep(300);
+    expect(downloads()).toBe(failed + 1);
+    appState({ isActive: true }); await waitFor(() => downloads() === failed + 2);
+    await waitFor(() => !runtime.snapshot().syncing);
+    connected.and.returnValue(false);
+    retry(); await waitFor(() => downloads() === failed + 3);
+    expect(runtime.snapshot().loggedIn).toBeTrue();
+  });
   for (const remaining of [-60000, 30000]) it('opens cached notes before stalled renewal; access lifetime remaining: ' + remaining, async () => {
     const html = '<p>First line</p><p><br></p><p><br></p><p>Last line</p>';
     await start(); await runtime.save([{ ...note('Saved on this phone', html), folder: 'Personal' }], ['Personal']);
@@ -223,6 +345,150 @@ describe('Original design with existing Notes services', () => {
   const importPayload = () => ({format:'stellar-notes-export',version:1,exportedAt:new Date().toISOString(),
     notes:[{id:'same-source',folderId:'source-folder',folder:'Personal',pinned:true,favorite:false,deleted:false,deletedAt:null,lastModified:1,locked:false,title:'Imported',html:'<p><br></p><p>Line one</p><p><br></p><p><br></p><p>Last</p><p><br></p>'}],
     folders:[{id:'source-folder',name:'Personal',deleted:false,lastModified:1}]});
+  it('keeps the encrypted library through repeated lock callbacks and a restart', async () => {
+    await start();
+    const view = note('Lock once', '<p><br></p><p>Keep this</p><p><br></p>');
+    await runtime.save([view], ['Saved folder']);
+    await runtime.setAppLock('local-password');
+    await runtime.lockApp();
+    const before = [storage.get('notes'), storage.get('folders')];
+    await runtime.lockApp();
+    expect([storage.get('notes'), storage.get('folders')]).toEqual(before);
+    runtime.dispose(); await start();
+    await runtime.unlockApp('local-password');
+    expect(runtime.snapshot().notes[0].html).toBe(view.html);
+    expect(runtime.snapshot().folders).toEqual(['Saved folder']);
+  });
+  it('ignores a delayed lock request after protection was disabled', async () => {
+    await start(); await runtime.save([note()], []);
+    await runtime.setAppLock('local-password'); await runtime.setAppLock(null);
+    await runtime.lockApp();
+    expect(runtime.snapshot().notes.map((n:any) => n.title)).toEqual([note().title]);
+    expect(runtime.snapshot().appLocked).toBeFalse();
+  });
+  for (const damaged of ['folders', 'account']) it('does not count a valid app password as a failed guess if another read fails: ' + damaged, async () => {
+    signedIn(); await start(); await runtime.save([note()], ['Local']); await runtime.sync();
+    await runtime.setAppLock('local-password'); await runtime.lockApp(); runtime.dispose();
+    const original = storage.get('notes'), folders = storage.get('folders'), wrapped = secure.get('ssEakB64_Encrypted')!;
+    if (damaged === 'folders') storage.set('folders', 'unreadable-collection');
+    else secure.set('ssEakB64_Encrypted', 'unreadable-key');
+    storage.set('failedAttemptsApp', '19'); await start();
+    await expectAsync(runtime.unlockApp('local-password')).toBeRejectedWithError('notesStorageInvalid');
+    expect(runtime.snapshot().appLocked).toBeTrue();
+    expect(storage.get('notes')).toBe(original);
+    expect(storage.get('failedAttemptsApp')).toBe('19');
+    expect(secure.has('ssToken')).toBeTrue();
+    runtime.dispose(); storage.set('folders', folders); secure.set('ssEakB64_Encrypted', wrapped);
+    await start(); await runtime.unlockApp('local-password'); await runtime.sync();
+    expect(runtime.snapshot().notes[0].html).toBe(note().html);
+  });
+  it('keeps a newer local version when the offline inbox still contains an older removal', async () => {
+    signedIn(); spyOnProperty(navigator,'onLine','get').and.returnValue(false);
+    storage.set('notes', JSON.stringify([{id:note().id, title:'Newer', text:'<p>Newer</p>', base_version:200, last_modified:200}]));
+    spyOn(BackgroundNotesSyncService.prototype,'readDownloaded').and.resolveTo({responses:[{notes:[
+      {id:note().id, deleted:true, text:'', last_modified:100}
+    ]}], receipt:'c'.repeat(64)});
+    await start();
+    expect(runtime.snapshot().notes.map((n:any) => n.title)).toEqual(['Newer']);
+    expect(JSON.parse(storage.get('notes'))[0]?.last_modified).toBe(200);
+  });
+  it('keeps a damaged incoming change for retry without blocking another note or overwriting local content', async () => {
+    signedIn(); await start(); await runtime.save([note()], []); await runtime.sync();
+    const keys = new CryptoKeyService(); await keys.importEAK(root);
+    const id = note().id, second = crypto.randomUUID(), version = Date.now()+1000;
+    const valid = {id:second, last_modified:version, text:packCipherBlob(await keys.encryptText('<p>Other note</p>',second))};
+    const changed = {...remote.get(id),last_modified:version,text:'incomplete'};
+    spyOnProperty(navigator,'onLine','get').and.returnValue(false);
+    const inbox = spyOn(BackgroundNotesSyncService.prototype,'readDownloaded').and.resolveTo({
+      responses:[{notes:[changed,valid]}], receipt:'f'.repeat(64)
+    });
+    const ack = spyOn(BackgroundNotesSyncService.prototype,'acknowledgeDownloaded').and.resolveTo();
+    await expectAsync(runtime.sync()).toBeRejected();
+    expect(runtime.snapshot().failure).toBe('syncFailed');
+    expect(ack).not.toHaveBeenCalled();
+    const saved = JSON.parse(storage.get('notes'));
+    expect(saved.find((n:any)=>n.id===id)?.text).toBe(note().html);
+    expect(saved.find((n:any)=>n.id===second)?.text).toBe('<p>Other note</p>');
+    changed.text=packCipherBlob(await keys.encryptText('<p>Repaired</p>',id));
+    inbox.and.resolveTo({responses:[{notes:[changed,valid]}],receipt:'a'.repeat(64)});
+    await runtime.sync();
+    expect(runtime.snapshot().notes.length).toBe(2);
+    expect(runtime.snapshot().notes.find((n:any)=>n.id===id)?.html).toBe('<p>Repaired</p>');
+    expect(ack).toHaveBeenCalledTimes(1);
+  });
+  it('keeps a staged edit available offline while the editor holds an unsaved change', async () => {
+    signedIn(); await start(); await runtime.save([note()], []); await runtime.sync();
+    const keys = new CryptoKeyService(); await keys.importEAK(root);
+    const id = note().id, newer = {...remote.get(id),last_modified:Date.now()+1000,
+      text:packCipherBlob(await keys.encryptText('<p>Desktop edit</p>',id))};
+    spyOnProperty(navigator,'onLine','get').and.returnValue(false);
+    let available = true;
+    spyOn(BackgroundNotesSyncService.prototype,'readDownloaded').and.callFake(async () => available
+      ? {responses:[{notes:[newer]}],receipt:'b'.repeat(64)} : {responses:[]});
+    const ack = spyOn(BackgroundNotesSyncService.prototype,'acknowledgeDownloaded').and.callFake(async () => { available = false; });
+    runtime.markDirty(id); await runtime.sync();
+    expect(runtime.snapshot().notes[0].html).toBe(note().html);
+    expect(ack).not.toHaveBeenCalled();
+    runtime.markDirty(id,false); await runtime.sync();
+    expect(runtime.snapshot().notes[0].html).toBe('<p>Desktop edit</p>');
+    expect(ack).toHaveBeenCalledTimes(1);
+  });
+  for (const restart of [false,true]) it('accepts a later desktop edit after a native upload without re-sending a completed draft, restart=' + restart, async () => {
+    signedIn(); await start();
+    const online = spyOnProperty(navigator,'onLine','get').and.returnValue(false);
+    await runtime.save([note()], []);
+    const op = storage.get('notes.sync.outbox.v1')[0];
+    const keys = new CryptoKeyService(); await keys.importEAK(root);
+    const id = note().id;
+    remote.set(id, {...op.payload.notes[0],last_modified:op.payload.notes[0].last_modified+1000, edit_session:'desktop',
+      text:packCipherBlob(await keys.encryptText('<p>After native upload</p>',id))});
+    const completions = [op.opId];
+    spyOn(BackgroundNotesSyncService.prototype,'consumeCompleted').and.callFake(async () => completions.splice(0));
+    http.post.calls.reset(); online.and.returnValue(true);
+    if (restart) { runtime.dispose(); await start(); }
+    await runtime.sync();
+    expect(http.post.calls.allArgs().filter((args:any[])=>args[0].endsWith('/upload')).length).toBe(0);
+    expect(runtime.snapshot().notes[0].html).toBe('<p>After native upload</p>');
+    expect(runtime.snapshot().conflicts).toEqual([]);
+    expect(runtime.snapshot().failure).toBe('');
+  });
+  it('keeps a later phone edit pending when only the earlier native operation was acknowledged', async () => {
+    signedIn(); await start(); spyOnProperty(navigator,'onLine','get').and.returnValue(false);
+    await runtime.save([note('First')], []);
+    const first = storage.get('notes.sync.outbox.v1')[0];
+    await runtime.save([note('Second')], []);
+    const completions = [first.opId];
+    spyOn(BackgroundNotesSyncService.prototype,'consumeCompleted').and.callFake(async () => completions.splice(0));
+    await runtime.sync();
+    expect(runtime.snapshot().notes[0].title).toBe('Second');
+    expect(runtime.snapshot().notes[0].acknowledgedVersion).not.toBeGreaterThan(first.payload.notes[0].last_modified);
+    expect(storage.get('notes.sync.outbox.v1').length).toBe(1);
+    expect(storage.get('notes.sync.outbox.v1')[0].payload.notes[0].last_modified).toBeGreaterThan(first.payload.notes[0].last_modified);
+  });
+  it('imports checked and unchecked items with original line spacing and safe formatting across reopen', async () => {
+    const payload = importPayload();
+    const before = '<p><br></p><p><strong>Checklist</strong></p><p><br></p><p><br></p>';
+    const after = '<p>End</p><p><br></p>';
+    payload.notes[0].html = before + '<ul class="checklist">'
+      + '<li data-checked="true"><span class="check-toggle">old control</span><em>First</em></li>'
+      + '<li data-checked="false">Second</li></ul>' + after;
+    await start(false, {backupCrypto:async () => JSON.stringify(payload)});
+    const preview = await runtime.inspectBackup('synthetic',backupTestCode);
+    await runtime.importBackup(preview.token);
+    runtime.dispose(); await start();
+    expect(runtime.snapshot().notes[0].html).toBe(before
+      + '<ul data-checked="true"><li><em>First</em></li></ul>'
+      + '<ul data-checked="false"><li>Second</li></ul>' + after);
+  });
+  it('restores legacy folder membership by its unique name when an older backup has no folder ID', async () => {
+    const payload = importPayload();
+    await start(false, {backupCrypto:async () => JSON.stringify({...payload, notes:[{...payload.notes[0],folderId:null}]})});
+    const preview = await runtime.inspectBackup('synthetic',backupTestCode);
+    await runtime.importBackup(preview.token);
+    runtime.dispose(); await start();
+    expect(runtime.snapshot().notes[0].folder).toBe('Personal');
+    expect(JSON.parse(storage.get('notes'))[0].folder_id).toBe(JSON.parse(storage.get('folders'))[0].id);
+  });
   it('previews import without changes and imports copies without replacing originals or duplicating matching folders',async()=>{
     const payload=importPayload();await start(false,{backupCrypto:async()=>JSON.stringify(payload)});await runtime.save([note()],['Personal']);
     const before=runtime.snapshot().notes[0];
@@ -1269,6 +1535,49 @@ describe('Original design with existing Notes services', () => {
     online.and.returnValue(true); await runtime.sync();
     expect(remote.has(note().id)).toBeTrue();
     expect(runtime.snapshot().notes[0].html).toBe('<p>First</p><p><br></p><p>Last</p>');
+  });
+  it('clears a stale login prompt only when a subsequent foreground download succeeds', async () => {
+    signedIn(); await start(); await runtime.save([note()], []); await runtime.sync();
+    const normal = http.post;
+    http.post = () => throwError(() => ({status:401}));
+    await expectAsync(runtime.sync()).toBeRejected();
+    expect(runtime.snapshot().reauthenticationRequired).toBeTrue();
+    const inbox = spyOn(BackgroundNotesSyncService.prototype, 'readDownloaded').and.resolveTo({responses:[{notes:[],folders:[]}]});
+    http.post = () => throwError(() => ({status:503}));
+    await runtime.sync();
+    expect(runtime.snapshot().reauthenticationRequired).toBeTrue();
+    inbox.and.resolveTo({responses:[]}); http.post = normal;
+    await runtime.sync();
+    expect(runtime.snapshot().reauthenticationRequired).toBeFalse();
+    expect(runtime.snapshot().notes[0].title).toBe(note().title);
+  });
+  it('does not silently mark a failed foreground download successful when an offline inbox was available', async () => {
+    signedIn(); await start();
+    spyOn(BackgroundNotesSyncService.prototype, 'readDownloaded').and.resolveTo({responses:[{notes:[],folders:[]}]});
+    http.post.and.returnValue(throwError(()=>({status:503})));
+    await runtime.sync();
+    expect(runtime.snapshot().failure).toBe('syncPending');
+    expect(runtime.snapshot().reauthenticationRequired).toBeFalse();
+  });
+  it('an app password change keeps the account available after a cold start', async () => {
+    signedIn(); await start(); await runtime.save([note()], []); await runtime.sync();
+    await runtime.setAppLock('app-code-1'); await runtime.setAppLock('app-code-2');
+    await runtime.lockApp(); runtime.dispose(); await start();
+    await expectAsync(runtime.unlockApp('app-code-1')).toBeRejectedWithError('wrongPassword');
+    await runtime.unlockApp('app-code-2'); await runtime.sync();
+    expect(runtime.snapshot().notes[0].html).toBe(note().html);
+    expect(runtime.snapshot().loggedIn).toBeTrue();
+    expect(secure.has('ssEakB64')).toBeFalse();
+    await runtime.setAppLock(null);
+    expect(secure.get('ssEakB64')).toBe(root);
+    expect(secure.has('ssEakB64_Encrypted')).toBeFalse();
+  });
+  it('a new local save serialized after a lock cannot overwrite the encrypted collection', async () => {
+    await start(); await runtime.save([note()],[]); await runtime.setAppLock('app-code');
+    const lock = runtime.lockApp();
+    await expectAsync(runtime.save([note('Late write')],[])).toBeRejectedWithError('notesLocked');
+    await lock; await runtime.unlockApp('app-code');
+    expect(runtime.snapshot().notes[0].title).toBe(note().title);
   });
   it('a sync 401 cannot prevent logout or discard the account profile', async () => {
     signedIn(); await start(); await runtime.save([note('Kept after 401')], []); await runtime.sync();

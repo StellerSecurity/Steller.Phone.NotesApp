@@ -10,7 +10,7 @@ if (!output || !path.isAbsolute(output)) throw new Error('Set STELLAR_DESIGN_OUT
   await build({ absWorkingDir: root, entryPoints: ['src/runtime/notes-design-runtime.ts'], bundle: true,
     platform: 'browser', format: 'iife', globalName: 'StellarNotesRuntime', target: 'es2022',
     tsconfig: 'tsconfig.json', alias: { src: path.join(root, 'src') }, outfile: output,
-    metafile: true, minify: false, logLevel: 'warning',
+    metafile: true, minify: true, keepNames: true, logLevel: 'warning',
     plugins: [{ name: 'production-endpoints', setup(builder) {
       builder.onLoad({ filter: /[\\/]environments[\\/]environment\.ts$/ }, args => {
         if (args.path !== path.join(root, 'src/environments/environment.ts')) return;
