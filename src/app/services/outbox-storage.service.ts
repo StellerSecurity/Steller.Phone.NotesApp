@@ -11,6 +11,14 @@ export class OutboxStorage {
   private ready: Promise<void>;
   private serial: Promise<unknown> = Promise.resolve();
   private sessionGeneration = 0;
+  // Only release a pending edit once its exact native operation has been
+  // reconciled on disk. Keep no note contents in this in-memory handoff.
+  private nativeVersions = new Map<string, number>();
+  takeNativeUploads(): Map<string, number> {
+    const versions = this.nativeVersions;
+    this.nativeVersions = new Map();
+    return versions;
+  }
   get generation(): number { return this.sessionGeneration; }
 
   private exclusive<T>(action: () => Promise<T>): Promise<T> {
@@ -60,6 +68,15 @@ export class OutboxStorage {
 
     if (reconciled.length !== items.length) {
       await this.storage.set(OUTBOX_KEY, reconciled);
+      for (const item of items) {
+        if (item.type !== 'upload' || !completed.has(item.opId)) continue;
+        for (const note of item.payload.notes || []) {
+          const version = Number(note.last_modified);
+          if (note.id && Number.isSafeInteger(version) && version > (this.nativeVersions.get(note.id) || 0)) {
+            this.nativeVersions.set(note.id, version);
+          }
+        }
+      }
     }
 
     // Native completion already removed these IDs there. Read-only queue polling
@@ -126,6 +143,9 @@ export class OutboxStorage {
 
   clear(): Promise<void> {
     this.sessionGeneration++;
-    return this.exclusive(() => this.write([]));
+    return this.exclusive(async () => {
+      this.nativeVersions.clear();
+      await this.write([]);
+    });
   }
 }

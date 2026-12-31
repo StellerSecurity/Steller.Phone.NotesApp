@@ -1,6 +1,7 @@
 package com.stellarsecurity.backgroundnotessync;
 
 import android.content.Context;
+import android.content.pm.ApplicationInfo;
 import android.content.SharedPreferences;
 import android.util.Log;
 
@@ -78,9 +79,14 @@ public class BackgroundNotesSyncWorker extends Worker {
             return Result.success();
         } catch (Exception error) {
             recordPullResult("worker_error_" + error.getClass().getSimpleName(), 0, 0, 0, 0);
-            Log.e(TAG, "Background sync worker failed", error);
+            Log.w(TAG, "Background sync worker failed: " + error.getClass().getSimpleName());
             return retryLater();
         }
+    }
+
+    private boolean accepts(String endpoint, String action) {
+        boolean debug = (getApplicationContext().getApplicationInfo().flags & ApplicationInfo.FLAG_DEBUGGABLE) != 0;
+        return BackgroundSyncEndpoint.accepts(endpoint, action, debug);
     }
 
     private Result retryLater() {
@@ -94,8 +100,7 @@ public class BackgroundNotesSyncWorker extends Worker {
     private boolean pull(String token, String endpoint) {
         HttpURLConnection connection = null;
         try {
-            Log.i(TAG, "Background pull started");
-            if (!isCurrentToken(token)) return false;
+            if (isStopped() || !accepts(endpoint, "download") || !isCurrentToken(token)) return false;
             String userMarker = tokenMarker(token);
             JSONObject knownNotes = BackgroundNotesSyncStore.prepareDownload(getApplicationContext(), userMarker);
 
@@ -107,6 +112,7 @@ public class BackgroundNotesSyncWorker extends Worker {
             body.put("limit", 1000);
             body.put("known_notes", knownNotes);
             connection = (HttpURLConnection) new URL(endpoint).openConnection();
+            connection.setInstanceFollowRedirects(false);
             connection.setRequestMethod("POST");
             connection.setConnectTimeout(10_000);
             connection.setReadTimeout(20_000);
@@ -137,19 +143,17 @@ public class BackgroundNotesSyncWorker extends Worker {
             int noteCount = notes == null ? 0 : notes.length();
             int folderCount = folders == null ? 0 : folders.length();
             if (notes == null) throw new IllegalArgumentException("Missing notes array");
-            if (!isCurrentToken(token)
+            if (isStopped() || !isCurrentToken(token)
                 || !BackgroundNotesSyncStore.stageDownloaded(getApplicationContext(), response, userMarker)) {
                 recordPullResult("skipped_stale_session", status, 0, 0, since);
                 return false;
             }
             long watermark = response.optLong("watermark", since);
             recordPullResult("success", status, noteCount, folderCount, watermark);
-            Log.i(TAG, "Background pull succeeded: notes=" + noteCount
-                + ", folders=" + folderCount + ", watermark=" + watermark);
             return false;
         } catch (Exception error) {
             recordPullResult("network_error_" + error.getClass().getSimpleName(), 0, 0, 0, 0);
-            Log.e(TAG, "Background pull failed", error);
+            Log.w(TAG, "Background pull failed: " + error.getClass().getSimpleName());
             return true;
         } finally {
             if (connection != null) connection.disconnect();
@@ -193,7 +197,9 @@ public class BackgroundNotesSyncWorker extends Worker {
             if (isStopped() || !isCurrentToken(token)) return false;
             boolean isDelete = "delete".equals(operation.optString("type"));
             JSONObject payload = operation.optJSONObject("payload");
-            if (payload == null) return true;
+            if (payload == null || (!isDelete && !"upload".equals(operation.optString("type")))) return false;
+            if (!accepts(isDelete ? syncPlanUrl : uploadUrl, isDelete ? "sync-plan" : "upload")) return false;
+            if (isDelete && (payload.optJSONArray("deleted_ids") == null || payload.optJSONArray("deleted_ids").length() == 0)) return false;
 
             JSONObject body = payload;
             String endpoint = uploadUrl;
@@ -207,6 +213,7 @@ public class BackgroundNotesSyncWorker extends Worker {
             }
 
             connection = (HttpURLConnection) new URL(endpoint).openConnection();
+            connection.setInstanceFollowRedirects(false);
             connection.setRequestMethod("POST");
             connection.setConnectTimeout(10_000);
             connection.setReadTimeout(15_000);
@@ -230,7 +237,7 @@ public class BackgroundNotesSyncWorker extends Worker {
                 // Legacy servers cannot confirm native uploads. Keep the operation;
                 // the foreground worker verifies it using the legacy download API.
                 JSONObject ack = new JSONObject(new String(output.toByteArray(), StandardCharsets.UTF_8));
-                return ack.optBoolean("note_ack_v1", false);
+                return Boolean.TRUE.equals(ack.opt("note_ack_v1"));
             }
         } catch (Exception ignored) {
             return false;

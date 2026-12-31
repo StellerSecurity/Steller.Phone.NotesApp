@@ -138,3 +138,16 @@ describe('Notes API persistence', () => {
   }));
 
 });
+
+describe('Consistent background and foreground merge order', () => {
+  it('preserves a removal when a stale active response carries the same revision', async () => {
+    const row = {id:'same',last_modified:17};
+    const service = new NotesApiV1Service({post:()=>of({notes:[{...row,text:'stale'}],folders:[{...row,name:'old'}]})} as any,
+      {getItem:async()=>null} as any, {} as any, {} as any, {readDownloaded:async()=>({responses:[{
+        notes:[{...row,deleted:true,text:''}],folders:[{...row,deleted:true,name:''}]
+      }]})} as any, {} as any);
+    const decoded = await service.download(0);
+    expect(decoded.notes[0].deleted).toBeTrue();
+    expect(decoded.folders[0].deleted).toBeTrue();
+  });
+});
