@@ -465,6 +465,21 @@ describe('Original design with existing Notes services', () => {
     expect(storage.get('notes.sync.outbox.v1').length).toBe(1);
     expect(storage.get('notes.sync.outbox.v1')[0].payload.notes[0].last_modified).toBeGreaterThan(first.payload.notes[0].last_modified);
   });
+  it('imports checked and unchecked items with original line spacing and safe formatting across reopen', async () => {
+    const payload = importPayload();
+    const before = '<p><br></p><p><strong>Checklist</strong></p><p><br></p><p><br></p>';
+    const after = '<p>End</p><p><br></p>';
+    payload.notes[0].html = before + '<ul class="checklist">'
+      + '<li data-checked="true"><span class="check-toggle">old control</span><em>First</em></li>'
+      + '<li data-checked="false">Second</li></ul>' + after;
+    await start(false, {backupCrypto:async () => JSON.stringify(payload)});
+    const preview = await runtime.inspectBackup('synthetic',backupTestCode);
+    await runtime.importBackup(preview.token);
+    runtime.dispose(); await start();
+    expect(runtime.snapshot().notes[0].html).toBe(before
+      + '<ul data-checked="true"><li><em>First</em></li></ul>'
+      + '<ul data-checked="false"><li>Second</li></ul>' + after);
+  });
   it('restores legacy folder membership by its unique name when an older backup has no folder ID', async () => {
     const payload = importPayload();
     await start(false, {backupCrypto:async () => JSON.stringify({...payload, notes:[{...payload.notes[0],folderId:null}]})});
