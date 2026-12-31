@@ -111,6 +111,8 @@ export async function createRuntime(onChange: (snapshot: any) => void, platform:
   const outbox = new OutboxStorage(disk, background);
   const api = new NotesApiV1Service(http, secure, keys, outbox, background, state);
   const identity = new IdentityAuthService(http, secure, keys);
+  // Isolated runtimes with an injected store must not rotate the device store.
+  identity.useNativeRenewal = !platform.secure;
   const auth = new AuthService(http, secure, identity);
   const worker = new SyncWorkerService(http, outbox, { run: (fn: () => unknown) => fn() } as NgZone, secure, state);
   const realtime = new RealtimeNotesService(http, auth, secure);
@@ -142,6 +144,18 @@ export async function createRuntime(onChange: (snapshot: any) => void, platform:
     return parsed;
   };
   const plainText = homeNotePlainText;
+  // Status changes do not change note text. Keep previews with the note object
+  // so repeated snapshots avoid parsing the whole library again. Protected
+  // notes are deliberately excluded: decrypted previews must not outlive a lock.
+  const previews = new WeakMap<LocalNote, { html: string; body: string }>();
+  const previewText = (note: LocalNote, html: string) => {
+    if (note.protected) return plainText(html);
+    const cached = previews.get(note);
+    if (cached?.html === html) return cached.body;
+    const body = plainText(html);
+    previews.set(note, { html, body });
+    return body;
+  };
   const stored = () => {
     const raw = state.getNotes();
     return state.appHasPasswordChallenge() ? legacyCrypto.decrypt(raw, state.getNotesAppPassword()) : raw;
@@ -162,7 +176,7 @@ export async function createRuntime(onChange: (snapshot: any) => void, platform:
           html = legacyCrypto.decrypt(html, password);
         } else { title = ''; html = ''; }
       }
-      return { id: note.id, title, html, body: plainText(html), folder: note.folder || '',
+      return { id: note.id, title, html, body: previewText(note, html), folder: note.folder || '',
         pin: !!note.pinned, star: !!note.favorite, locked: !!note.protected, unlocked: notePasswords.has(note.id),
         deleted: !!note.deleted, deletedAt: note.deleted_at, baseVersion: Number(note.base_version || 0), acknowledgedVersion: acknowledgedVersions.get(note.id), modifiedAt: new Date(Number.isFinite(Number(note.last_modified)) && Number(note.last_modified) > 0 && Number(note.last_modified) < 8640000000000000 ? Number(note.last_modified) : Date.now()).toISOString() };
     }),
@@ -178,6 +192,7 @@ export async function createRuntime(onChange: (snapshot: any) => void, platform:
   };
   const emit = () => { if (!disposed) onChange(snapshot()); };
   const persist = async () => {
+    if (local.hasStorageError$.value) await local.retryFailedWrites();
     const noteJson = JSON.stringify(records), folderJson = JSON.stringify(folderRecords);
     const locked = state.appHasPasswordChallenge();
     const password = state.getNotesAppPassword();
@@ -229,8 +244,12 @@ export async function createRuntime(onChange: (snapshot: any) => void, platform:
   }
   let signingIn = false;
   let activeSync: Promise<void> | undefined;
+  let activeLocalSync = false;
   let refreshPending = false;
   function sync(): Promise<void> {
+    // A caller reconnecting during an offline inbox merge must await a real
+    // online pass, rather than receiving the older local-only promise.
+    if (activeSync && activeLocalSync && navigator.onLine) return activeSync.then(() => sync());
     if (!activeSync) clearTimeout(syncTimer);
     if (!activeSync) activeSync = performSync().finally(() => {
       activeSync = undefined;
@@ -242,29 +261,36 @@ export async function createRuntime(onChange: (snapshot: any) => void, platform:
     return activeSync;
   }
   async function performSync(): Promise<void> {
-    if (exportingLocalNotes || signingIn || signingOut || syncing || (!auth.isLoggedIn && !user) || !navigator.onLine || disposed
+    if (exportingLocalNotes || signingIn || signingOut || syncing || (!auth.isLoggedIn && !user) || disposed
       || (state.appHasPasswordChallenge() && !state.getNotesAppPassword())) return;
     syncing = true; failure = ''; emit();
     try {
-      await auth.initializeAuthState();
-      if (!auth.hasActiveSession) { failure = auth.reauthenticationRequired ? 'reauthenticationRequired' : 'syncPending'; return; }
+      let localOnly = !navigator.onLine;
+      activeLocalSync = localOnly;
+      if (!localOnly) {
+        await auth.initializeAuthState();
+        if (!auth.hasActiveSession) { failure = auth.reauthenticationRequired ? 'reauthenticationRequired' : 'syncPending'; localOnly = true; activeLocalSync = true; }
+      }
       await serial;
       const token = await secure.getItem('ssToken'), generation = outbox.generation;
       const currentSession = async () => auth.isLoggedIn && token === await secure.getItem('ssToken') && generation === outbox.generation;
-      await exclusive(queueUnsaved);
-      await worker.trySync();
-      const queuedDeletes = new Set<string>();
-      for (const op of await outbox.getAll()) for (const id of op.payload.deleted_ids || []) queuedDeletes.add(id);
-      for (const id of pendingDeletes) if (!queuedDeletes.has(id)) { pendingDeletes.delete(id); state.clearPendingMutation(id); }
-      await disk.set('notes.design.pending-deletes.v1', [...pendingDeletes]);
+      if (!localOnly) {
+        await exclusive(queueUnsaved);
+        await worker.trySync();
+        const queuedDeletes = new Set<string>();
+        for (const op of await outbox.getAll()) for (const id of op.payload.deleted_ids || []) queuedDeletes.add(id);
+        for (const id of pendingDeletes) if (!queuedDeletes.has(id)) { pendingDeletes.delete(id); state.clearPendingMutation(id); }
+        await disk.set('notes.design.pending-deletes.v1', [...pendingDeletes]);
+      }
       const known: Record<string, number> = {};
       const hiddenRestoreSources = restoreSourceIds(records);
+      const foldersById = new Map(folderRecords.map(folder => [folder.id, folder]));
       for (const note of records) if (!state.hasAnyPendingMutation(note.id) && !note.restore_sources?.length && !hiddenRestoreSources.has(note.id)) {
-        const folder = note.folder_id ? folderRecords.find(item => item.id === note.folder_id) : null;
+        const folder = note.folder_id ? foldersById.get(note.folder_id) : null;
         const unresolvedFolder = note.folder_id && (!folder || folder.deleted);
         if (!unresolvedFolder && Number(note.base_version) === Number(note.last_modified)) known[note.id] = Number(note.last_modified);
       }
-      const incoming = await api.download(0, 1000, known);
+      const incoming = await api.download(0, 1000, known, localOnly);
       if (!await currentSession()) return;
       await exclusive(async () => {
         if (!await currentSession()) return;
@@ -341,6 +367,7 @@ export async function createRuntime(onChange: (snapshot: any) => void, platform:
           queueSync();
         }
       });
+      if (await currentSession()) await api.acknowledgeDownload(incoming);
       const remaining = await outbox.getAll();
       conflicts = [...new Set(remaining.filter(op => op.conflict).reduce<string[]>((ids, op) => ids.concat((op.payload.notes || []).map(note => note.id)), []))];
       if (remaining.length) failure = conflicts.length ? 'syncConflict' : 'syncPending';
@@ -388,9 +415,19 @@ export async function createRuntime(onChange: (snapshot: any) => void, platform:
   document.addEventListener('visibilitychange', visibilityChanged);
   const appStateListener = (Capacitor.isNativePlatform() || platform.appLifecycle)
     ? await (platform.appLifecycle || App).addListener('appStateChange', state => foregroundChanged(state.isActive)) : undefined;
-  const poll = setInterval(() => { if (!document.hidden) refresh(); }, 30000);
+  const poll = setInterval(() => { if (foreground && !document.hidden) refresh(); }, 30000);
   if (platform.background !== false) realtime.init();
-  const retryTimer = platform.background !== false ? setInterval(() => { if (auth.isLoggedIn) void sync().catch(() => undefined); }, 10000) : undefined;
+  // Keep the 30-second fallback and realtime hints for incoming changes. The
+  // faster timer handles unfinished work and remains the fallback whenever the
+  // realtime connection is unavailable, preserving the existing retry latency.
+  // Native background work remains responsible while the app is not visible;
+  // returning to the app always triggers an immediate sync above.
+  const retryTimer = platform.background !== false ? setInterval(() => {
+    if (!foreground || document.hidden || !navigator.onLine || !auth.isLoggedIn || syncing
+      || (state.appHasPasswordChallenge() && !state.getNotesAppPassword())) return;
+    if (!realtime.isConnected || failure === 'syncPending' || failure === 'syncFailed' || pendingDeletes.size
+      || state.hasPendingMutations() || records.some(note => note.sync_pending)) void sync().catch(() => undefined);
+  }, 10000) : undefined;
 
   async function accountProfile() {
     return { notes: records, folders: folderRecords, outbox: await outbox.getAll(),
@@ -1051,6 +1088,6 @@ export async function createRuntime(onChange: (snapshot: any) => void, platform:
   };
   const loginSubscription = auth.loginState$.subscribe(() => emit());
   emit();
-  if (auth.isLoggedIn) void sync().catch(() => undefined);
+  if (auth.isLoggedIn || user) void sync().catch(() => undefined);
   return runtime;
 }

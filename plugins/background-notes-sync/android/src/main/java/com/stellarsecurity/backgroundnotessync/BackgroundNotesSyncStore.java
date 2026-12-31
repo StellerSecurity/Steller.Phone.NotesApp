@@ -183,6 +183,35 @@ final class BackgroundNotesSyncStore {
         }
     }
 
+    private static String inboxReceipt(Context context, JSONArray responses) throws Exception {
+        String marker = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getString(PULL_USER, "");
+        byte[] token = new com.whitestein.securestorage.PasswordStorageHelper(context).getData("ssToken");
+        if (marker.isEmpty() || token == null) return null;
+        java.security.MessageDigest hash = java.security.MessageDigest.getInstance("SHA-256");
+        StringBuilder current = new StringBuilder();
+        for (byte value : hash.digest(token)) current.append(String.format(java.util.Locale.US, "%02x", value & 255));
+        if (!marker.equals(current.toString())) return null;
+        byte[] digest = hash.digest((marker + "\u0000" + responses.toString()).getBytes(java.nio.charset.StandardCharsets.UTF_8));
+        StringBuilder receipt = new StringBuilder();
+        for (byte value : digest) receipt.append(String.format(java.util.Locale.US, "%02x", value & 255));
+        return receipt.toString();
+    }
+
+    static synchronized JSONObject peekDownloaded(Context context) throws Exception {
+        JSONArray responses = readArrayFile(context, INBOX_FILE);
+        String receipt = inboxReceipt(context, responses);
+        if (receipt == null || responses.length() == 0) return new JSONObject().put("responses", new JSONArray());
+        return new JSONObject().put("responses", compactDownloaded(responses)).put("receipt", receipt);
+    }
+
+    static synchronized boolean acknowledgeDownloaded(Context context, String receipt) throws Exception {
+        if (receipt == null || !receipt.matches("[a-f0-9]{64}")) return false;
+        JSONArray responses = readArrayFile(context, INBOX_FILE);
+        if (!receipt.equals(inboxReceipt(context, responses))) return false;
+        writeArrayFile(context, INBOX_FILE, new JSONArray());
+        return true;
+    }
+
     static synchronized void clearDownloaded(Context context) {
         context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()
             .remove(PULL_USER).remove(PULL_WATERMARK).apply();

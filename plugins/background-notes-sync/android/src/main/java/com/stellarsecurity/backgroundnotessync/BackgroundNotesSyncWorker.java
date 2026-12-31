@@ -30,14 +30,18 @@ public class BackgroundNotesSyncWorker extends Worker {
     @NonNull
     @Override
     public Result doWork() {
+        // Read the queue after the preceding worker has saved its acknowledgements
+        // and retry deadlines. Never upload two snapshots of the same queue at once.
+        return BackgroundSyncExecution.run(this::isStopped, Result::success, this::syncOnce);
+    }
+
+    private Result syncOnce() {
         try {
-            byte[] tokenBytes = new PasswordStorageHelper(getApplicationContext()).getData("ssToken");
-            if (tokenBytes == null || tokenBytes.length == 0) {
-                recordPullResult("skipped_no_token", 0, 0, 0, 0);
-                Log.i(TAG, "Background pull skipped: user is not logged in");
-                return Result.success();
+            String token = NativeIdentitySession.ensure(getApplicationContext());
+            if (token == null || token.isEmpty()) {
+                recordPullResult("skipped_session_unavailable", 0, 0, 0, 0);
+                return NativeIdentitySession.retryable(getApplicationContext()) ? retryLater() : Result.success();
             }
-            String token = new String(tokenBytes, StandardCharsets.UTF_8);
 
             SharedPreferences preferences = getApplicationContext().getSharedPreferences(
                 BackgroundNotesSyncStore.PREFS, Context.MODE_PRIVATE
@@ -66,7 +70,7 @@ public class BackgroundNotesSyncWorker extends Worker {
                 );
             }
             if (downloadUrl != null) {
-                pull(token, downloadUrl);
+                if (pull(token, downloadUrl)) return retryLater();
             } else {
                 recordPullResult("skipped_no_download_url", 0, 0, 0, 0);
                 Log.w(TAG, "Background pull skipped: download URL is not configured");
@@ -75,15 +79,23 @@ public class BackgroundNotesSyncWorker extends Worker {
         } catch (Exception error) {
             recordPullResult("worker_error_" + error.getClass().getSimpleName(), 0, 0, 0, 0);
             Log.e(TAG, "Background sync worker failed", error);
-            return Result.retry();
+            return retryLater();
         }
     }
 
-    private void pull(String token, String endpoint) {
+    private Result retryLater() {
+        // After a bounded fast-retry cycle, keep the periodic fallback rather
+        // than growing WorkManager backoff for hours. Nothing in the outbox or
+        // inbox is removed by completing this scheduling attempt.
+        return BackgroundSyncRetryPolicy.fastRetry(getRunAttemptCount()) ? Result.retry() : Result.success();
+    }
+
+    /** True means a temporary failure which WorkManager should retry. */
+    private boolean pull(String token, String endpoint) {
         HttpURLConnection connection = null;
         try {
             Log.i(TAG, "Background pull started");
-            if (!isCurrentToken(token)) return;
+            if (!isCurrentToken(token)) return false;
             String userMarker = tokenMarker(token);
             JSONObject knownNotes = BackgroundNotesSyncStore.prepareDownload(getApplicationContext(), userMarker);
 
@@ -109,7 +121,7 @@ public class BackgroundNotesSyncWorker extends Worker {
             if (status < 200 || status >= 300) {
                 recordPullResult("http_error", status, 0, 0, since);
                 Log.w(TAG, "Background pull returned HTTP " + status);
-                return;
+                return BackgroundSyncRetryPolicy.temporaryHttpFailure(status);
             }
             byte[] data;
             try (InputStream input = connection.getInputStream();
@@ -128,15 +140,17 @@ public class BackgroundNotesSyncWorker extends Worker {
             if (!isCurrentToken(token)
                 || !BackgroundNotesSyncStore.stageDownloaded(getApplicationContext(), response, userMarker)) {
                 recordPullResult("skipped_stale_session", status, 0, 0, since);
-                return;
+                return false;
             }
             long watermark = response.optLong("watermark", since);
             recordPullResult("success", status, noteCount, folderCount, watermark);
             Log.i(TAG, "Background pull succeeded: notes=" + noteCount
                 + ", folders=" + folderCount + ", watermark=" + watermark);
+            return false;
         } catch (Exception error) {
             recordPullResult("network_error_" + error.getClass().getSimpleName(), 0, 0, 0, 0);
             Log.e(TAG, "Background pull failed", error);
+            return true;
         } finally {
             if (connection != null) connection.disconnect();
         }
@@ -163,7 +177,7 @@ public class BackgroundNotesSyncWorker extends Worker {
 
     private boolean isCurrentToken(String token) throws Exception {
         byte[] current = new PasswordStorageHelper(getApplicationContext()).getData("ssToken");
-        return current != null && token.equals(new String(current, StandardCharsets.UTF_8));
+        return NativeIdentitySession.allowed() && current != null && token.equals(new String(current, StandardCharsets.UTF_8));
     }
 
     private String tokenMarker(String token) throws Exception {

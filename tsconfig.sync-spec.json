@@ -28,6 +28,8 @@
     "src/app/services/identity-auth.spec.ts",
     "src/app/services/realtime-notes.service.spec.ts",
     "src/app/utils/identity-renewal.spec.ts",
-    "src/app/services/screenshot-protection.service.spec.ts"
+    "src/app/services/screenshot-protection.service.spec.ts",
+    "src/app/utils/native-identity-renewal.spec.ts",
+    "src/app/services/background-download-compatibility.spec.ts"
   ]
 }

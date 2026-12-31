@@ -245,14 +245,17 @@ export class NotesApiV1Service {
   async download(
     sinceMs: number,
     limit = 1000,
-    knownNotes?: Record<string, number>
-  ): Promise<{ notes: NoteV1[]; folders: Folder[]; has_more?: boolean; watermark?: number }> {
+    knownNotes?: Record<string, number>,
+    localOnly = false
+  ): Promise<{ notes: NoteV1[]; folders: Folder[]; has_more?: boolean; watermark?: number; backgroundReceipt?: string }> {
     const TOKEN = await sessionToken(this.secureStorageService);
     const headers = new HttpHeaders().set('Authorization', `Bearer ${TOKEN ?? ''}`);
 
-    const backgroundResponses = await this.backgroundSync.consumeDownloaded();
+    const batch = this.backgroundSync.readDownloaded
+      ? await this.backgroundSync.readDownloaded(localOnly) : {responses: await this.backgroundSync.consumeDownloaded()};
+    const backgroundResponses = batch.responses;
     let foregroundResponse: any = null;
-    if (navigator.onLine) {
+    if (!localOnly && navigator.onLine) {
       foregroundResponse = await firstValueFrom(
         this.http.post<{ notes: NoteV1[]; folders?: Folder[]; has_more?: boolean; watermark?: number }>(
           `${this.base}download`,
@@ -325,7 +328,12 @@ export class NotesApiV1Service {
       ...response,
       notes: decryptedNotes,
       folders: decryptedFolders,
+      ...(batch.receipt ? {backgroundReceipt: batch.receipt} : {}),
     };
+  }
+
+  async acknowledgeDownload(response: {backgroundReceipt?: string}): Promise<void> {
+    if (response.backgroundReceipt) await this.backgroundSync.acknowledgeDownloaded?.(response.backgroundReceipt);
   }
 
   private mergeDownloadResponses(responses: any[], sinceMs: number): any {

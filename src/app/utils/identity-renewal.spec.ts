@@ -89,4 +89,48 @@ describe('Durable identity session renewal', () => {
     expect(await Promise.all([first.ensure(),second.ensure()])).toEqual([next,next]);
     expect(send).toHaveBeenCalledTimes(1);
   });
+  for (const [remaining, expected] of [[86400000, 300000], [180000, 120000], [30000, 30000], [-1000, 30000]]) {
+    it('schedules idle checks near expiry while retaining short retries: ' + remaining, async () => {
+      spyOn(Date, 'now').and.returnValue(now);
+      const {values, store} = fixture();
+      const meta = JSON.parse(values.get('ssIdentitySession')!);
+      meta.expiresAt = new Date(now + remaining).toISOString(); values.set('ssIdentitySession', JSON.stringify(meta));
+      const timers = spyOn(window, 'setTimeout').and.callThrough();
+      const auth = new AuthService({} as any, store as any, {ensureSession: async () => remaining > 0 ? old : null} as any);
+      try {
+        await auth.initializeAuthState();
+        expect(timers.calls.mostRecent().args[1]).toBe(expected);
+        expect(auth.hasActiveSession).toBe(remaining > 0);
+        expect(values.get('notes')).toBe('retained notes');
+        expect(values.get('outbox')).toBe('retained outbox');
+      } finally { auth.clearAuthenticationState(); }
+    });
+  }
+  it('leaves legacy idle behavior unchanged and validates on demand before the idle timer', async () => {
+    spyOn(Date, 'now').and.returnValue(now);
+    const {values,store} = fixture(); values.set('ssAuthVersion','1');
+    const timers = spyOn(window,'setTimeout').and.callThrough();
+    const ensureSession = jasmine.createSpy('ensureSession').and.resolveTo(old);
+    const auth = new AuthService({} as any,store as any,{ensureSession} as any);
+    try {
+      await auth.initializeAuthState();
+      expect(timers).not.toHaveBeenCalled();
+      await auth.initializeAuthState();
+      expect(ensureSession).toHaveBeenCalledTimes(2);
+      expect(auth.hasActiveSession).toBeTrue();
+    } finally { auth.clearAuthenticationState(); }
+  });
+  it('still checks a protected session on demand during a long idle interval', async () => {
+    spyOn(Date, 'now').and.returnValue(now);
+    const {values,store} = fixture();
+    const meta=JSON.parse(values.get('ssIdentitySession')!);meta.expiresAt=new Date(now+86400000).toISOString();
+    values.set('ssIdentitySession',JSON.stringify(meta));
+    const ensureSession=jasmine.createSpy('ensureSession').and.resolveTo(old);
+    const auth=new AuthService({} as any,store as any,{ensureSession} as any);
+    try {
+      await auth.initializeAuthState(); await auth.initializeAuthState();
+      expect(ensureSession).toHaveBeenCalledTimes(2);
+      expect(auth.hasActiveSession).toBeTrue();
+    } finally { auth.clearAuthenticationState(); }
+  });
 });
